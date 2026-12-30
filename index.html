@@ -15,23 +15,33 @@
       <div class="hud-card">
         <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
         <h1 class="hud-title">Level 1: Basic Beam Alignment</h1>
-        <p class="hud-subtitle">Phase 5 · Glowing Particle Beam &amp; Direction</p>
+        <p class="hud-subtitle">Phase 6 · Collimator System (Wide vs Narrow Beam)</p>
       </div>
 
-      <div class="hud-status">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="canvasStatus">Beam Active</span>
+      <div class="hud-right">
+        <div class="hud-status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="canvasStatus">Collimator Ready</span>
+        </div>
+        <div class="collimator-panel" aria-label="Collimator Focus">
+          <div class="collimator-row">
+            <span class="collimator-label">COLLIMATOR</span>
+            <span id="collimatorMode" class="collimator-mode">WIDE</span>
+          </div>
+          <div class="collimator-bar" role="presentation">
+            <div id="collimatorFill" class="collimator-fill"></div>
+          </div>
+          <div id="collimatorStats" class="collimator-stats">Spread 12.0° · Focus 15%</div>
+        </div>
       </div>
     </header>
 
     <footer class="controls-hint" aria-label="Controls">
       <span><kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> Move</span>
-      <span><kbd>W</kbd>/<kbd>S</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Q</kbd>/<kbd>E</kbd> or <strong>Mouse</strong> Aim Beam</span>
-      <span><kbd>Z</kbd>/<kbd>C</kbd> Trim Beam</span>
-      <span><kbd>B</kbd> Toggle Beam</span>
-      <span><kbd>R</kbd> / <strong>L-Click</strong> Reel In</span>
-      <span><kbd>F</kbd> / <strong>R-Click</strong> Slacken</span>
-      <span><kbd>Space</kbd> Pulse</span>
+      <span><kbd>W</kbd>/<kbd>S</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Q</kbd>/<kbd>E</kbd> or <strong>Mouse</strong> Aim</span>
+      <span><kbd>N</kbd> Narrow · <kbd>M</kbd> Widen · <kbd>V</kbd> Wide/Narrow</span>
+      <span><kbd>Z</kbd>/<kbd>C</kbd> Trim · <kbd>B</kbd> Beam</span>
+      <span><kbd>R</kbd> / <strong>L-Click</strong> Reel · <kbd>F</kbd> / <strong>R-Click</strong> Slacken · <kbd>Space</kbd> Pulse</span>
     </footer>
   </main>
 </body>

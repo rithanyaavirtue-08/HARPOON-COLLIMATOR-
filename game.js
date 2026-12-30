@@ -988,7 +988,7 @@
       }
     }
 
-    draw(ctx) {
+    draw(ctx, collimator = null) {
       const pivot = this.getWinchPivot();
       this.drawSightline(ctx, pivot);
 
@@ -999,7 +999,7 @@
       // Draw operator behind/beside the winch carriage
       this.drawPlayerCharacter(ctx);
       // Draw wheeled winch carriage & rotating collimator barrel
-      this.drawWinchCarriage(ctx);
+      this.drawWinchCarriage(ctx, collimator);
 
       ctx.restore();
     }
@@ -1120,7 +1120,8 @@
       ctx.restore();
     }
 
-    drawWinchCarriage(ctx) {
+    drawWinchCarriage(ctx, collimator = null) {
+      const focus = collimator ? collimator.focus : 0.5;
       // Base rail carriage frame
       ctx.fillStyle = "#29415c";
       drawRoundedRectPath(ctx, -20, -14, 40, 9, 3);
@@ -1193,6 +1194,15 @@
       ctx.lineTo(31, 4.5);
       ctx.closePath();
       ctx.fill();
+
+      // Mechanical collimator aperture blades that pinch inward as focus increases
+      const jawGap = 8.5 - focus * 5.8;
+      ctx.fillStyle = "#d9a25f";
+      ctx.fillRect(28, -jawGap - 4, 7, 4);
+      ctx.fillRect(28, jawGap, 7, 4);
+
+      ctx.fillStyle = `rgba(120, 248, 255, ${(0.35 + focus * 0.6).toFixed(2)})`;
+      ctx.fillRect(26, -jawGap + 0.5, 2.5, Math.max(1.5, jawGap * 2 - 1));
 
       ctx.restore();
 
@@ -1507,6 +1517,129 @@
     }
   }
 
+  const COLLIMATOR_CONFIG = {
+    defaultFocus: 0.15,
+    widePreset: 0.05,
+    narrowPreset: 0.98,
+    adjustSpeed: 0.65,
+    minSpreadRad: 0.012,
+    maxSpreadRad: 0.25,
+    minReachMultiplier: 0.62,
+    maxReachMultiplier: 1.18
+  };
+
+  /**
+   * Controls collimator lens aperture and beam focusing between wide,
+   * dispersed fans and narrow, high-intensity collimated shafts.
+   */
+  class CollimatorSystem {
+    constructor(initialFocus = COLLIMATOR_CONFIG.defaultFocus) {
+      this.focus = Math.max(0, Math.min(1, initialFocus));
+      this.targetFocus = this.focus;
+    }
+
+    setFocus(value) {
+      const clamped = Math.max(0, Math.min(1, value));
+      this.focus = clamped;
+      this.targetFocus = clamped;
+    }
+
+    narrow(dt) {
+      this.targetFocus = Math.min(
+        1,
+        this.targetFocus + COLLIMATOR_CONFIG.adjustSpeed * dt
+      );
+      this.focus = this.targetFocus;
+    }
+
+    widen(dt) {
+      this.targetFocus = Math.max(
+        0,
+        this.targetFocus - COLLIMATOR_CONFIG.adjustSpeed * dt
+      );
+      this.focus = this.targetFocus;
+    }
+
+    togglePreset() {
+      this.targetFocus =
+        this.targetFocus >= 0.5
+          ? COLLIMATOR_CONFIG.widePreset
+          : COLLIMATOR_CONFIG.narrowPreset;
+    }
+
+    getSpreadAngle() {
+      return (
+        COLLIMATOR_CONFIG.maxSpreadRad -
+        this.focus *
+          (COLLIMATOR_CONFIG.maxSpreadRad - COLLIMATOR_CONFIG.minSpreadRad)
+      );
+    }
+
+    getSpreadDegrees() {
+      return Number(((this.getSpreadAngle() * 180) / Math.PI).toFixed(1));
+    }
+
+    getStartHalfWidth() {
+      return 10.5 - this.focus * 7.0;
+    }
+
+    getEndHalfWidth(beamLength) {
+      return Math.tan(this.getSpreadAngle()) * beamLength + 5.5;
+    }
+
+    getReachMultiplier() {
+      return (
+        COLLIMATOR_CONFIG.minReachMultiplier +
+        this.focus *
+          (COLLIMATOR_CONFIG.maxReachMultiplier -
+            COLLIMATOR_CONFIG.minReachMultiplier)
+      );
+    }
+
+    getCoreOpacity() {
+      return 0.36 + this.focus * 0.62;
+    }
+
+    getOuterOpacity() {
+      return 0.24 + this.focus * 0.22;
+    }
+
+    getParticleSpeedMultiplier() {
+      return 0.78 + this.focus * 0.58;
+    }
+
+    getFocusPercent() {
+      return Math.round(this.focus * 100);
+    }
+
+    getModeLabel() {
+      if (this.focus >= 0.72) return "NARROW";
+      if (this.focus <= 0.3) return "WIDE";
+      return "FOCUSING";
+    }
+
+    update(dt, input) {
+      if (input.consumeCollimatorToggle()) {
+        this.togglePreset();
+      }
+
+      const adjustAxis =
+        (input.isNarrowPressed() ? 1 : 0) - (input.isWidenPressed() ? 1 : 0);
+      if (adjustAxis > 0) {
+        this.narrow(dt);
+      } else if (adjustAxis < 0) {
+        this.widen(dt);
+      } else {
+        const diff = this.targetFocus - this.focus;
+        if (Math.abs(diff) > 0.001) {
+          this.focus += diff * Math.min(1, dt * 9);
+        } else {
+          this.focus = this.targetFocus;
+        }
+      }
+    }
+  }
+
   const BEAM_CONFIG = {
     maxDeflection: 0.6,
     deflectionSpeed: 1.4,
@@ -1519,11 +1652,12 @@
 
   /**
    * Emits and animates a glowing collimator particle beam whose direction
-   * follows the winch orientation and player deflection controls.
+   * and spread respond to winch orientation and collimator focus.
    */
   class ParticleBeam {
-    constructor(playerWinch, width, height) {
+    constructor(playerWinch, width, height, collimator = new CollimatorSystem()) {
       this.playerWinch = playerWinch;
+      this.collimator = collimator;
       this.width = width;
       this.height = height;
       this.enabled = true;
@@ -1544,7 +1678,8 @@
     }
 
     getBeamLength() {
-      return Math.max(420, Math.hypot(this.width, this.height) * 0.72);
+      const baseLen = Math.max(420, Math.hypot(this.width, this.height) * 0.72);
+      return baseLen * this.collimator.getReachMultiplier();
     }
 
     getBeamDegrees() {
@@ -1570,24 +1705,25 @@
       this.syncAngle();
       const origin = this.playerWinch.getCableOrigin();
       const beamLen = this.getBeamLength();
-      const cos = Math.cos(this.angle);
-      const sin = Math.sin(this.angle);
-      const perpX = -sin;
-      const perpY = cos;
+      const spreadAngle = this.collimator.getSpreadAngle();
+      const speedMult = this.collimator.getParticleSpeedMultiplier();
 
       for (let i = 0; i < 24; i++) {
         const dist = (i / 24) * beamLen * 0.85;
-        const spread = (Math.random() - 0.5) * 10;
+        const pAngle = this.angle + (Math.random() - 0.5) * 2 * spreadAngle;
+        const cos = Math.cos(pAngle);
+        const sin = Math.sin(pAngle);
         const maxLife = 0.8 + Math.random() * 0.45;
         const speed =
-          BEAM_CONFIG.minParticleSpeed +
-          Math.random() *
-            (BEAM_CONFIG.maxParticleSpeed - BEAM_CONFIG.minParticleSpeed);
+          (BEAM_CONFIG.minParticleSpeed +
+            Math.random() *
+              (BEAM_CONFIG.maxParticleSpeed - BEAM_CONFIG.minParticleSpeed)) *
+          speedMult;
         this.particles.push({
-          x: origin.x + cos * dist + perpX * spread,
-          y: origin.y + sin * dist + perpY * spread,
-          vx: cos * speed + perpX * ((Math.random() - 0.5) * 18),
-          vy: sin * speed + perpY * ((Math.random() - 0.5) * 18),
+          x: origin.x + cos * dist,
+          y: origin.y + sin * dist,
+          vx: cos * speed,
+          vy: sin * speed,
           radius: 1.8 + Math.random() * 2.8,
           life: (dist / beamLen) * maxLife,
           maxLife,
@@ -1598,25 +1734,28 @@
 
     spawnParticle(origin) {
       if (this.particles.length >= BEAM_CONFIG.maxParticles) return;
-      const cos = Math.cos(this.angle);
-      const sin = Math.sin(this.angle);
-      const perpX = -sin;
-      const perpY = cos;
+      const spreadAngle = this.collimator.getSpreadAngle();
+      const pAngle = this.angle + (Math.random() - 0.5) * 2 * spreadAngle;
+      const cos = Math.cos(pAngle);
+      const sin = Math.sin(pAngle);
+      const perpX = -Math.sin(this.angle);
+      const perpY = Math.cos(this.angle);
       const speed =
-        BEAM_CONFIG.minParticleSpeed +
-        Math.random() *
-          (BEAM_CONFIG.maxParticleSpeed - BEAM_CONFIG.minParticleSpeed);
-      const lateralJitter = (Math.random() - 0.5) * 24;
-      const offsetLateral = (Math.random() - 0.5) * 6;
+        (BEAM_CONFIG.minParticleSpeed +
+          Math.random() *
+            (BEAM_CONFIG.maxParticleSpeed - BEAM_CONFIG.minParticleSpeed)) *
+        this.collimator.getParticleSpeedMultiplier();
+      const startHalf = this.collimator.getStartHalfWidth();
+      const offsetLateral = (Math.random() - 0.5) * startHalf * 1.2;
 
       this.particles.push({
         x: origin.x + perpX * offsetLateral,
         y: origin.y + perpY * offsetLateral,
-        vx: cos * speed + perpX * lateralJitter,
-        vy: sin * speed + perpY * lateralJitter,
-        radius: 2 + Math.random() * 2.8,
+        vx: cos * speed,
+        vy: sin * speed,
+        radius: 1.8 + (1 - this.collimator.focus * 0.35) * (Math.random() * 2.6),
         life: 0,
-        maxLife: 0.75 + Math.random() * 0.45,
+        maxLife: 0.72 + Math.random() * 0.45,
         hueShift: Math.random()
       });
     }
@@ -1660,7 +1799,7 @@
           this.ringTimer = 0;
           this.nozzleRings.push({
             dist: 6,
-            speed: 220,
+            speed: 220 * this.collimator.getParticleSpeedMultiplier(),
             life: 0,
             maxLife: 0.48
           });
@@ -1686,63 +1825,99 @@
       const beamLen = this.getBeamLength();
       const cos = Math.cos(this.angle);
       const sin = Math.sin(this.angle);
+      const perpX = -sin;
+      const perpY = cos;
       const endX = origin.x + cos * beamLen;
       const endY = origin.y + sin * beamLen;
+
+      const startHalf = this.collimator.getStartHalfWidth();
+      const endHalf = this.collimator.getEndHalfWidth(beamLen);
+      const focus = this.collimator.focus;
+      const outerAlpha = this.collimator.getOuterOpacity();
+      const coreAlpha = this.collimator.getCoreOpacity();
 
       ctx.save();
 
       if (this.enabled) {
         ctx.globalCompositeOperation = "lighter";
 
-        const pulse = 1 + Math.sin(this.elapsed * 5.2) * 0.14 + this.surge * 0.35;
-        const beamGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
-        beamGrad.addColorStop(0, "rgba(180, 255, 252, 0.95)");
-        beamGrad.addColorStop(0.28, "rgba(88, 232, 255, 0.72)");
-        beamGrad.addColorStop(0.7, "rgba(56, 186, 255, 0.34)");
-        beamGrad.addColorStop(1, "rgba(56, 186, 255, 0)");
+        const pulse = 1 + Math.sin(this.elapsed * 5.2) * 0.12 + this.surge * 0.3;
 
-        // Outer wide atmospheric beam glow
-        ctx.lineCap = "round";
-        ctx.strokeStyle = beamGrad;
-        ctx.lineWidth = 24 * pulse;
+        // Wide vs Narrow conical beam envelope
+        const coneGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+        coneGrad.addColorStop(
+          0,
+          `rgba(165, 255, 250, ${(outerAlpha + 0.38).toFixed(2)})`
+        );
+        coneGrad.addColorStop(
+          0.38,
+          `rgba(88, 232, 255, ${(outerAlpha + 0.16).toFixed(2)})`
+        );
+        coneGrad.addColorStop(1, "rgba(56, 186, 255, 0)");
+
+        ctx.fillStyle = coneGrad;
         ctx.beginPath();
-        ctx.moveTo(origin.x, origin.y);
-        ctx.lineTo(endX, endY);
-        ctx.stroke();
+        ctx.moveTo(origin.x + perpX * startHalf * pulse, origin.y + perpY * startHalf * pulse);
+        ctx.lineTo(endX + perpX * endHalf * pulse, endY + perpY * endHalf * pulse);
+        ctx.lineTo(endX - perpX * endHalf * pulse, endY - perpY * endHalf * pulse);
+        ctx.lineTo(origin.x - perpX * startHalf * pulse, origin.y - perpY * startHalf * pulse);
+        ctx.closePath();
+        ctx.fill();
 
-        // Mid plasma sheath
-        ctx.strokeStyle = beamGrad;
-        ctx.lineWidth = 10 * pulse;
+        // Outer divergence edge rays to show wide fan vs narrow parallel beam
+        ctx.strokeStyle =
+          focus >= 0.72
+            ? "rgba(138, 255, 234, 0.55)"
+            : "rgba(255, 224, 138, 0.42)";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.moveTo(origin.x + perpX * startHalf, origin.y + perpY * startHalf);
+        ctx.lineTo(endX + perpX * endHalf, endY + perpY * endHalf);
+        ctx.moveTo(origin.x - perpX * startHalf, origin.y - perpY * startHalf);
+        ctx.lineTo(endX - perpX * endHalf, endY - perpY * endHalf);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Mid plasma sheath (narrower & brighter as focus increases)
+        const sheathGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+        sheathGrad.addColorStop(0, `rgba(195, 255, 252, ${coreAlpha.toFixed(2)})`);
+        sheathGrad.addColorStop(0.5, `rgba(98, 240, 255, ${(coreAlpha * 0.55).toFixed(2)})`);
+        sheathGrad.addColorStop(1, "rgba(70, 200, 255, 0)");
+
+        ctx.lineCap = "round";
+        ctx.strokeStyle = sheathGrad;
+        ctx.lineWidth = (14 - focus * 5) * pulse;
         ctx.beginPath();
         ctx.moveTo(origin.x, origin.y);
         ctx.lineTo(endX, endY);
         ctx.stroke();
 
         // Animated traveling energy wave bands along the beam
-        ctx.strokeStyle = "rgba(218, 255, 255, 0.55)";
-        ctx.lineWidth = 4.5 * pulse;
-        ctx.setLineDash([18, 26]);
-        ctx.lineDashOffset = -this.elapsed * 260;
+        ctx.strokeStyle = `rgba(225, 255, 255, ${(0.28 + focus * 0.45).toFixed(2)})`;
+        ctx.lineWidth = (5.5 - focus * 1.5) * pulse;
+        ctx.setLineDash([18, 24]);
+        ctx.lineDashOffset = -this.elapsed * (200 + focus * 140);
         ctx.beginPath();
         ctx.moveTo(origin.x, origin.y);
         ctx.lineTo(endX, endY);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Crisp luminous inner beam core
+        // Crisp luminous inner beam core (intense when collimated narrow)
         const coreGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
-        coreGrad.addColorStop(0, "rgba(255, 255, 255, 0.98)");
-        coreGrad.addColorStop(0.45, "rgba(185, 252, 255, 0.75)");
+        coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, coreAlpha + 0.2).toFixed(2)})`);
+        coreGrad.addColorStop(0.55, `rgba(185, 252, 255, ${(coreAlpha * 0.85).toFixed(2)})`);
         coreGrad.addColorStop(1, "rgba(120, 235, 255, 0)");
         ctx.strokeStyle = coreGrad;
-        ctx.lineWidth = 3 * (1 + this.surge * 0.25);
+        ctx.lineWidth = (2.2 + focus * 2.4) * (1 + this.surge * 0.25);
         ctx.beginPath();
         ctx.moveTo(origin.x, origin.y);
         ctx.lineTo(endX, endY);
         ctx.stroke();
 
         // Emitter nozzle flare
-        const flareRadius = 24 * pulse;
+        const flareRadius = (20 + focus * 8) * pulse;
         const flare = ctx.createRadialGradient(
           origin.x,
           origin.y,
@@ -1759,12 +1934,12 @@
         ctx.arc(origin.x, origin.y, flareRadius, 0, Math.PI * 2);
         ctx.fill();
 
-        // Expanding collimator pulse rings near the nozzle
+        // Expanding collimator pulse rings near the nozzle (scaled by aperture width)
         for (const ring of this.nozzleRings) {
           const alpha = (1 - ring.life / ring.maxLife) * 0.65;
           const rx = origin.x + cos * ring.dist;
           const ry = origin.y + sin * ring.dist;
-          const radius = 5 + (ring.life / ring.maxLife) * 10;
+          const radius = startHalf + (ring.life / ring.maxLife) * (14 - focus * 8);
 
           ctx.save();
           ctx.translate(rx, ry);
@@ -1781,7 +1956,7 @@
       // Glowing particles streaming along the beam
       for (const p of this.particles) {
         const progress = p.life / p.maxLife;
-        const alpha = (1 - progress) * 0.9;
+        const alpha = (1 - progress) * (0.65 + focus * 0.3);
         const r = p.radius * (1 - progress * 0.45);
         const halo = ctx.createRadialGradient(p.x, p.y, 0.4, p.x, p.y, r * 3.2);
         const tint = p.hueShift > 0.45 ? "140, 252, 255" : "130, 255, 224";
@@ -1809,6 +1984,7 @@
       this.pulseQueued = false;
       this.beamToggleQueued = false;
       this.beamResetQueued = false;
+      this.collimatorToggleQueued = false;
       this.pointer = {
         x: 0,
         y: 0,
@@ -1828,6 +2004,9 @@
       }
       if (code === "KeyX" && !repeat) {
         this.beamResetQueued = true;
+      }
+      if (code === "KeyV" && !repeat) {
+        this.collimatorToggleQueued = true;
       }
     }
 
@@ -1850,6 +2029,12 @@
     consumeBeamReset() {
       if (!this.beamResetQueued) return false;
       this.beamResetQueued = false;
+      return true;
+    }
+
+    consumeCollimatorToggle() {
+      if (!this.collimatorToggleQueued) return false;
+      this.collimatorToggleQueued = false;
       return true;
     }
 
@@ -1903,6 +2088,14 @@
       return this.keys.has("KeyC");
     }
 
+    isNarrowPressed() {
+      return this.keys.has("KeyN") || this.keys.has("BracketRight");
+    }
+
+    isWidenPressed() {
+      return this.keys.has("KeyM") || this.keys.has("BracketLeft");
+    }
+
     isReelInPressed() {
       return (
         this.keys.has("KeyR") ||
@@ -1933,12 +2126,22 @@
       this.cloudDock = new CloudDockEnvironment(this.width, this.height);
       this.playerWinch = new PlayerWinch(this.cloudDock);
       this.cable = new CableSystem(this.cloudDock, this.playerWinch);
+      this.collimator = new CollimatorSystem();
       this.particleBeam = new ParticleBeam(
         this.playerWinch,
         this.width,
-        this.height
+        this.height,
+        this.collimator
       );
       this.input = new InputController();
+      this.collimatorUi = null;
+      if (typeof document !== "undefined") {
+        this.collimatorUi = {
+          modeEl: document.getElementById("collimatorMode"),
+          fillEl: document.getElementById("collimatorFill"),
+          statsEl: document.getElementById("collimatorStats")
+        };
+      }
       this.lastTimestamp = 0;
 
       this.handleResize = this.handleResize.bind(this);
@@ -2037,12 +2240,29 @@
     }
 
     updateStatusText() {
-      if (!this.statusEl) return;
-      const beamDeg = this.particleBeam.getBeamDegrees();
-      const beamState = this.particleBeam.enabled ? `${beamDeg}°` : "OFF";
-      const tensionPct = this.cable.getTensionPercent();
-      const cableMeters = Math.round(this.cable.getCableLength() / 12);
-      this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Beam ${beamState} · Cable ${cableMeters}m (${tensionPct}%)`;
+      if (this.statusEl) {
+        const beamDeg = this.particleBeam.getBeamDegrees();
+        const beamState = this.particleBeam.enabled ? `${beamDeg}°` : "OFF";
+        const mode = this.collimator.getModeLabel();
+        const tensionPct = this.cable.getTensionPercent();
+        this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Beam ${beamState} (${mode}) · Cable ${tensionPct}%`;
+      }
+
+      if (this.collimatorUi) {
+        const mode = this.collimator.getModeLabel();
+        const focusPct = this.collimator.getFocusPercent();
+        const spreadDeg = this.collimator.getSpreadDegrees();
+        if (this.collimatorUi.modeEl) {
+          this.collimatorUi.modeEl.textContent = mode;
+          this.collimatorUi.modeEl.classList.toggle("is-narrow", mode === "NARROW");
+        }
+        if (this.collimatorUi.fillEl) {
+          this.collimatorUi.fillEl.style.width = `${focusPct}%`;
+        }
+        if (this.collimatorUi.statsEl) {
+          this.collimatorUi.statsEl.textContent = `Spread ${spreadDeg}° · Focus ${focusPct}%`;
+        }
+      }
     }
 
     update(dt) {
@@ -2052,6 +2272,7 @@
       this.playerWinch.update(dt, this.input);
       const pulseFired = this.input.pulseQueued;
       this.cable.update(dt, this.input);
+      this.collimator.update(dt, this.input);
       if (pulseFired) {
         this.particleBeam.triggerSurge();
       }
@@ -2066,7 +2287,7 @@
       this.cloudDock.draw(this.ctx);
       this.cable.draw(this.ctx);
       this.particleBeam.draw(this.ctx);
-      this.playerWinch.draw(this.ctx);
+      this.playerWinch.draw(this.ctx, this.collimator);
       this.sky.drawForegroundClouds(this.ctx);
     }
 
@@ -2096,12 +2317,14 @@
       SKY_CONFIG,
       WINCH_CONFIG,
       CABLE_CONFIG,
+      COLLIMATOR_CONFIG,
       BEAM_CONFIG,
       SkyBackground,
       SkyWhale,
       CloudDockEnvironment,
       PlayerWinch,
       CableSystem,
+      CollimatorSystem,
       ParticleBeam,
       InputController,
       Game

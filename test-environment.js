@@ -7,12 +7,14 @@ const {
   SKY_CONFIG,
   WINCH_CONFIG,
   CABLE_CONFIG,
+  COLLIMATOR_CONFIG,
   BEAM_CONFIG,
   SkyBackground,
   SkyWhale,
   CloudDockEnvironment,
   PlayerWinch,
   CableSystem,
+  CollimatorSystem,
   ParticleBeam,
   InputController,
   Game
@@ -101,10 +103,10 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 5/, "HTML HUD should reflect Phase 5");
-  assert.match(html, /controls-hint/, "HTML should include keyboard & mouse controls hint");
-  assert.match(html, /Aim Beam/, "HTML should describe beam direction control");
-  assert.match(html, /Toggle Beam/, "HTML should describe beam toggle control");
+  assert.match(html, /Phase 6/, "HTML HUD should reflect Phase 6");
+  assert.match(html, /collimator-panel/, "HTML should include collimator gauge panel");
+  assert.match(html, /Narrow/, "HTML should describe narrow beam control");
+  assert.match(css, /\.collimator-panel/, "CSS should style .collimator-panel");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
   assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
 }
@@ -411,6 +413,83 @@ function testParticleBeamAndControls() {
   assert.equal(beam.enabled, true, "KeyB should toggle beam back on");
 }
 
+function testCollimatorBeamAdjustment() {
+  const dock = new CloudDockEnvironment(1280, 720);
+  const player = new PlayerWinch(dock);
+  const collimator = new CollimatorSystem();
+  const beam = new ParticleBeam(player, 1280, 720, collimator);
+  const input = new InputController();
+
+  // Starts in WIDE mode
+  assert.equal(collimator.getModeLabel(), "WIDE");
+  const wideSpread = collimator.getSpreadAngle();
+  const wideLength = beam.getBeamLength();
+  const wideEndHalf = collimator.getEndHalfWidth(wideLength);
+  const wideStartHalf = collimator.getStartHalfWidth();
+  const wideCoreOpacity = collimator.getCoreOpacity();
+
+  // Narrow the beam using KeyN
+  input.onKeyDown("KeyN");
+  for (let i = 0; i < 90; i++) {
+    collimator.update(1 / 60, input);
+    beam.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyN");
+
+  assert.equal(collimator.getModeLabel(), "NARROW");
+  const narrowSpread = collimator.getSpreadAngle();
+  const narrowLength = beam.getBeamLength();
+  const narrowEndHalf = collimator.getEndHalfWidth(narrowLength);
+  const narrowStartHalf = collimator.getStartHalfWidth();
+  const narrowCoreOpacity = collimator.getCoreOpacity();
+
+  // Verify measurable difference between wide and narrow beams
+  assert.ok(
+    narrowSpread < wideSpread * 0.2,
+    "Narrow beam spread angle should be dramatically smaller than wide beam"
+  );
+  assert.ok(
+    narrowEndHalf < wideEndHalf * 0.3,
+    "Narrow beam far-end width should be much tighter than wide beam"
+  );
+  assert.ok(
+    narrowStartHalf < wideStartHalf,
+    "Collimator aperture jaws should narrow at the nozzle"
+  );
+  assert.ok(
+    narrowLength > wideLength * 1.4,
+    "Narrow collimated beam should project farther than wide beam"
+  );
+  assert.ok(
+    narrowCoreOpacity > wideCoreOpacity,
+    "Narrow beam should have higher core intensity than wide beam"
+  );
+
+  // Widen the beam back using KeyM
+  input.onKeyDown("KeyM");
+  for (let i = 0; i < 90; i++) {
+    collimator.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyM");
+  assert.equal(collimator.getModeLabel(), "WIDE");
+
+  // Toggle between WIDE and NARROW with KeyV
+  input.onKeyDown("KeyV", false);
+  for (let i = 0; i < 45; i++) {
+    collimator.update(1 / 60, input);
+  }
+  assert.equal(collimator.getModeLabel(), "NARROW");
+
+  input.onKeyDown("KeyV", false);
+  for (let i = 0; i < 45; i++) {
+    collimator.update(1 / 60, input);
+  }
+  assert.equal(collimator.getModeLabel(), "WIDE");
+  assert.ok(
+    collimator.focus >= 0 && collimator.focus <= COLLIMATOR_CONFIG.narrowPreset + 0.02
+  );
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -429,7 +508,7 @@ function testFullGameRenderLoop() {
 
   assert.equal(mockCanvas.width, 2560);
   assert.equal(mockCanvas.height, 1440);
-  assert.match(statusEl.textContent, /Beam 45° · Cable \d+m \(\d+%\)/);
+  assert.match(statusEl.textContent, /Beam 45° \(WIDE\) · Cable \d+%/);
 
   for (let i = 0; i < 120; i++) {
     game.update(1 / 60);
@@ -453,8 +532,9 @@ function run() {
   testPlayerAndWinchControls();
   testCableSystemAndControls();
   testParticleBeamAndControls();
+  testCollimatorBeamAdjustment();
   testFullGameRenderLoop();
-  console.log("All Phase 5 particle beam tests passed (8/8 suites).");
+  console.log("All Phase 6 collimator system tests passed (9/9 suites).");
 }
 
 run();
