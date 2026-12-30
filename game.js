@@ -560,6 +560,76 @@
       ];
     }
 
+    getPlayableBounds() {
+      const first = this.platforms[0];
+      const last = this.platforms[this.platforms.length - 1];
+      if (!first || !last) {
+        return { minX: 0, maxX: this.width };
+      }
+      const leftMargin = Math.min(62, first.width * 0.34);
+      const rightMargin = Math.min(62, last.width * 0.34);
+      return {
+        minX: first.cx - first.width * 0.5 + leftMargin,
+        maxX: last.cx + last.width * 0.5 - rightMargin
+      };
+    }
+
+    getBridgeSpan(bridge) {
+      const left = this.platforms[bridge.fromIndex];
+      const right = this.platforms[bridge.toIndex];
+      if (!left || !right) return null;
+
+      const x1 = left.cx + left.width * 0.45;
+      const y1 = left.y + 4;
+      const x2 = right.cx - right.width * 0.45;
+      const y2 = right.y + 4;
+      const midX = (x1 + x2) * 0.5;
+      const ctrlY = Math.max(y1, y2) + bridge.sag;
+      return { x1, y1, x2, y2, midX, ctrlY };
+    }
+
+    getDeckSurfaceAt(x) {
+      for (const platform of this.platforms) {
+        const halfWalkable = platform.width * 0.47;
+        if (x >= platform.cx - halfWalkable && x <= platform.cx + halfWalkable) {
+          return {
+            y: platform.y,
+            slope: 0,
+            zoneLabel: platform.label
+          };
+        }
+      }
+
+      for (const bridge of this.bridges) {
+        const span = this.getBridgeSpan(bridge);
+        if (!span) continue;
+        if (x >= span.x1 && x <= span.x2 && span.x2 > span.x1) {
+          const t = (x - span.x1) / (span.x2 - span.x1);
+          const oneMinusT = 1 - t;
+          const y =
+            oneMinusT * oneMinusT * span.y1 +
+            2 * oneMinusT * t * span.ctrlY +
+            t * t * span.y2;
+          const dyDt =
+            2 * oneMinusT * (span.ctrlY - span.y1) +
+            2 * t * (span.y2 - span.ctrlY);
+          const dxDt = span.x2 - span.x1;
+          return {
+            y,
+            slope: Math.atan2(dyDt, dxDt),
+            zoneLabel: "SKY BRIDGE"
+          };
+        }
+      }
+
+      const fallback = this.platforms[0];
+      return {
+        y: fallback ? fallback.y : this.height * 0.65,
+        slope: 0,
+        zoneLabel: fallback ? fallback.label : "CLOUD DOCK"
+      };
+    }
+
     update(dt) {
       this.elapsed += dt;
       for (const platform of this.platforms) {
@@ -579,16 +649,10 @@
     }
 
     drawSkyBridge(ctx, bridge) {
-      const left = this.platforms[bridge.fromIndex];
-      const right = this.platforms[bridge.toIndex];
-      if (!left || !right) return;
+      const span = this.getBridgeSpan(bridge);
+      if (!span) return;
 
-      const x1 = left.cx + left.width * 0.45;
-      const y1 = left.y + 4;
-      const x2 = right.cx - right.width * 0.45;
-      const y2 = right.y + 4;
-      const midX = (x1 + x2) * 0.5;
-      const ctrlY = Math.max(y1, y2) + bridge.sag;
+      const { x1, y1, x2, y2, midX, ctrlY } = span;
 
       const railTopOffset = -22;
       const postHeight = 26;
@@ -776,8 +840,431 @@
     }
   }
 
+  const WINCH_CONFIG = {
+    moveSpeed: 260,
+    rotateSpeed: 1.85,
+    minAimAngle: -Math.PI + 0.08,
+    maxAimAngle: -0.08,
+    wheelRadius: 6,
+    pivotOffsetY: 25
+  };
+
   /**
-   * Coordinates canvas sizing, devicePixelRatio scaling, and the Phase 2 render loop.
+   * Represents the sky-engineer player and mobile Harpoon Winch carriage
+   * moving along the Cloud Dock platforms and suspension sky bridges.
+   */
+  class PlayerWinch {
+    constructor(dock) {
+      this.dock = dock;
+      this.progress = 0.08;
+      this.x = 0;
+      this.y = 0;
+      this.slope = 0;
+      this.zoneLabel = "DOCK A · EMITTER PIER";
+      this.vx = 0;
+      this.facing = 1;
+      this.aimAngle = -Math.PI / 4;
+      this.aimMode = "keyboard";
+      this.spoolAngle = 0;
+      this.wheelAngle = 0;
+      this.walkPhase = 0;
+      this.elapsed = 0;
+      this.reeling = false;
+      this.syncPositionToDock();
+    }
+
+    syncPositionToDock() {
+      const bounds = this.dock.getPlayableBounds();
+      const span = Math.max(1, bounds.maxX - bounds.minX);
+      this.x = bounds.minX + this.progress * span;
+      const surface = this.dock.getDeckSurfaceAt(this.x);
+      this.y = surface.y;
+      this.slope = surface.slope;
+      this.zoneLabel = surface.zoneLabel;
+    }
+
+    getWinchPivot() {
+      return {
+        x: this.x,
+        y: this.y - WINCH_CONFIG.pivotOffsetY
+      };
+    }
+
+    setAimAngle(angle) {
+      this.aimAngle = Math.max(
+        WINCH_CONFIG.minAimAngle,
+        Math.min(WINCH_CONFIG.maxAimAngle, angle)
+      );
+      this.facing = Math.cos(this.aimAngle) >= 0 ? 1 : -1;
+    }
+
+    aimAt(targetX, targetY) {
+      const pivot = this.getWinchPivot();
+      const angle = Math.atan2(targetY - pivot.y, targetX - pivot.x);
+      this.aimMode = "mouse";
+      this.setAimAngle(angle);
+    }
+
+    getAimDegrees() {
+      return Math.round((-this.aimAngle * 180) / Math.PI);
+    }
+
+    update(dt, input) {
+      this.elapsed += dt;
+
+      const moveAxis =
+        (input.isRightPressed() ? 1 : 0) - (input.isLeftPressed() ? 1 : 0);
+      const rotateAxis =
+        (input.isRotateCWPressed() ? 1 : 0) -
+        (input.isRotateCCWPressed() ? 1 : 0);
+
+      this.vx = moveAxis * WINCH_CONFIG.moveSpeed;
+
+      const bounds = this.dock.getPlayableBounds();
+      const span = Math.max(1, bounds.maxX - bounds.minX);
+      if (this.vx !== 0) {
+        const nextX = Math.max(
+          bounds.minX,
+          Math.min(bounds.maxX, this.x + this.vx * dt)
+        );
+        const deltaX = nextX - this.x;
+        this.x = nextX;
+        this.progress = (this.x - bounds.minX) / span;
+        this.wheelAngle += deltaX / WINCH_CONFIG.wheelRadius;
+        this.walkPhase += Math.abs(deltaX) * 0.14;
+        if (moveAxis !== 0) {
+          this.facing = moveAxis;
+        }
+      }
+
+      const surface = this.dock.getDeckSurfaceAt(this.x);
+      this.y = surface.y;
+      this.slope = surface.slope;
+      this.zoneLabel = surface.zoneLabel;
+
+      if (rotateAxis !== 0) {
+        this.aimMode = "keyboard";
+        const prevAngle = this.aimAngle;
+        this.setAimAngle(
+          this.aimAngle + rotateAxis * WINCH_CONFIG.rotateSpeed * dt
+        );
+        this.spoolAngle += (this.aimAngle - prevAngle) * 2.4;
+      } else if (this.aimMode === "mouse" && input.pointer.active) {
+        const prevAngle = this.aimAngle;
+        this.aimAt(input.pointer.x, input.pointer.y);
+        this.spoolAngle += (this.aimAngle - prevAngle) * 2.0;
+      }
+
+      this.reeling = input.pointer.isDown;
+      if (this.reeling) {
+        this.spoolAngle += 5.5 * dt;
+      }
+    }
+
+    draw(ctx) {
+      const pivot = this.getWinchPivot();
+      this.drawSightline(ctx, pivot);
+
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.slope * 0.65);
+
+      // Draw operator behind/beside the winch carriage
+      this.drawPlayerCharacter(ctx);
+      // Draw wheeled winch carriage & rotating collimator barrel
+      this.drawWinchCarriage(ctx);
+
+      ctx.restore();
+    }
+
+    drawSightline(ctx, pivot) {
+      const rayLength = 155;
+      const tipX = pivot.x + Math.cos(this.aimAngle) * rayLength;
+      const tipY = pivot.y + Math.sin(this.aimAngle) * rayLength;
+
+      ctx.save();
+      // Subtle alignment arc
+      ctx.strokeStyle = "rgba(117, 230, 255, 0.38)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(pivot.x, pivot.y, 44, -Math.PI + 0.08, -0.08);
+      ctx.stroke();
+
+      // Dashed optical guide beam from winch barrel
+      ctx.strokeStyle = this.reeling
+        ? "rgba(110, 255, 214, 0.85)"
+        : "rgba(126, 234, 255, 0.65)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 6]);
+      ctx.lineDashOffset = -this.elapsed * 32;
+      ctx.beginPath();
+      ctx.moveTo(pivot.x, pivot.y);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Small aim reticle at tip of preview ray
+      ctx.strokeStyle = "rgba(170, 245, 255, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, 5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Compact angle badge near winch
+      ctx.font = '700 11px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = "rgba(232, 248, 255, 0.92)";
+      ctx.textAlign = "center";
+      ctx.fillText(`${this.getAimDegrees()}°`, pivot.x, pivot.y - 54);
+
+      ctx.restore();
+    }
+
+    drawPlayerCharacter(ctx) {
+      const side = -this.facing;
+      const px = side * 24;
+      const stride = this.vx !== 0 ? Math.sin(this.walkPhase) * 5 : 0;
+      const breath = Math.sin(this.elapsed * 2.6) * 1.1;
+
+      ctx.save();
+      ctx.translate(px, 0);
+
+      // Legs & boots
+      ctx.strokeStyle = "#192d42";
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-3, -15);
+      ctx.lineTo(-4 + stride, -3);
+      ctx.moveTo(3, -15);
+      ctx.lineTo(4 - stride, -3);
+      ctx.stroke();
+
+      // Boots
+      ctx.fillStyle = "#472d1b";
+      ctx.fillRect(-7 + stride, -4, 6, 4);
+      ctx.fillRect(1 - stride, -4, 6, 4);
+
+      // Skyfarer coat torso
+      ctx.fillStyle = "#2b5876";
+      drawRoundedRectPath(ctx, -8, -34 + breath, 16, 20, 4);
+      ctx.fill();
+
+      // Utility belt
+      ctx.fillStyle = "#d9944a";
+      ctx.fillRect(-8, -20 + breath, 16, 3.5);
+
+      // Flowing scarf
+      const scarfWave = Math.sin(this.elapsed * 3.8 + this.walkPhase) * 2.5;
+      ctx.strokeStyle = "#f28f3b";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, -33 + breath);
+      ctx.quadraticCurveTo(
+        side * 10,
+        -31 + breath + scarfWave,
+        side * 16,
+        -25 + breath - scarfWave
+      );
+      ctx.stroke();
+
+      // Head & pilot cap
+      ctx.fillStyle = "#f5cfb0";
+      ctx.beginPath();
+      ctx.arc(0, -40 + breath, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#203954";
+      ctx.beginPath();
+      ctx.arc(0, -41.5 + breath, 6.8, Math.PI, 0);
+      ctx.fill();
+
+      // Optical visor goggles
+      ctx.fillStyle = "#76ecff";
+      ctx.fillRect(this.facing > 0 ? 1 : -6, -42 + breath, 5, 3);
+
+      // Arm reaching toward the winch carriage crank
+      ctx.strokeStyle = "#366c8f";
+      ctx.lineWidth = 3.8;
+      ctx.beginPath();
+      ctx.moveTo(this.facing * 3, -30 + breath);
+      ctx.lineTo(-px + side * 6, -24);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    drawWinchCarriage(ctx) {
+      // Base rail carriage frame
+      ctx.fillStyle = "#29415c";
+      drawRoundedRectPath(ctx, -20, -14, 40, 9, 3);
+      ctx.fill();
+
+      // Brass trim rail
+      ctx.fillStyle = "#d49b56";
+      ctx.fillRect(-18, -15, 36, 2.5);
+
+      // Rotating carriage wheels
+      for (const wx of [-13, 13]) {
+        ctx.save();
+        ctx.translate(wx, -WINCH_CONFIG.wheelRadius);
+        ctx.rotate(this.wheelAngle);
+
+        ctx.fillStyle = "#192a3d";
+        ctx.beginPath();
+        ctx.arc(0, 0, WINCH_CONFIG.wheelRadius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "#e0aa64";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, WINCH_CONFIG.wheelRadius - 1, 0, Math.PI * 2);
+        ctx.moveTo(-WINCH_CONFIG.wheelRadius + 1, 0);
+        ctx.lineTo(WINCH_CONFIG.wheelRadius - 1, 0);
+        ctx.moveTo(0, -WINCH_CONFIG.wheelRadius + 1);
+        ctx.lineTo(0, WINCH_CONFIG.wheelRadius - 1);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Vertical A-frame mount supporting the winch pivot
+      ctx.fillStyle = "#385778";
+      ctx.beginPath();
+      ctx.moveTo(-11, -14);
+      ctx.lineTo(-4, -WINCH_CONFIG.pivotOffsetY);
+      ctx.lineTo(4, -WINCH_CONFIG.pivotOffsetY);
+      ctx.lineTo(11, -14);
+      ctx.closePath();
+      ctx.fill();
+
+      // Rotating Harpoon Winch barrel & collimator assembly
+      ctx.save();
+      ctx.translate(0, -WINCH_CONFIG.pivotOffsetY);
+      ctx.rotate(this.aimAngle - this.slope * 0.65);
+
+      // Guide rail barrel
+      ctx.fillStyle = "#1e334a";
+      drawRoundedRectPath(ctx, -10, -5, 42, 10, 3);
+      ctx.fill();
+
+      // Brass stabilizer rings
+      ctx.fillStyle = "#e0a960";
+      ctx.fillRect(10, -6, 4, 12);
+      ctx.fillRect(24, -6, 4, 12);
+
+      // Glowing collimator emitter aperture
+      ctx.fillStyle = this.reeling ? "#75ffda" : "#75e6ff";
+      ctx.beginPath();
+      ctx.arc(33, 0, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Seated harpoon tip ready in the guide rail
+      ctx.fillStyle = "#eef7ff";
+      ctx.beginPath();
+      ctx.moveTo(43, 0);
+      ctx.lineTo(31, -4.5);
+      ctx.lineTo(34, 0);
+      ctx.lineTo(31, 4.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+
+      // Rotating Winch Spool / Drum & Hand Crank at pivot
+      ctx.save();
+      ctx.translate(0, -WINCH_CONFIG.pivotOffsetY);
+      ctx.rotate(this.spoolAngle);
+
+      ctx.fillStyle = "#c98b49";
+      ctx.beginPath();
+      ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "#6c4823";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
+      ctx.moveTo(-8, 0);
+      ctx.lineTo(8, 0);
+      ctx.moveTo(0, -8);
+      ctx.lineTo(0, 8);
+      ctx.stroke();
+
+      // Crank handle
+      ctx.fillStyle = "#f2f8ff";
+      ctx.beginPath();
+      ctx.arc(9.5, 0, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Tracks keyboard and mouse input state for player movement and winch aiming.
+   */
+  class InputController {
+    constructor() {
+      this.keys = new Set();
+      this.pointer = {
+        x: 0,
+        y: 0,
+        active: false,
+        isDown: false
+      };
+    }
+
+    onKeyDown(code) {
+      this.keys.add(code);
+    }
+
+    onKeyUp(code) {
+      this.keys.delete(code);
+    }
+
+    onPointerMove(x, y) {
+      this.pointer.x = x;
+      this.pointer.y = y;
+      this.pointer.active = true;
+    }
+
+    onPointerDown(x, y) {
+      this.pointer.x = x;
+      this.pointer.y = y;
+      this.pointer.active = true;
+      this.pointer.isDown = true;
+    }
+
+    onPointerUp() {
+      this.pointer.isDown = false;
+    }
+
+    isLeftPressed() {
+      return this.keys.has("ArrowLeft") || this.keys.has("KeyA");
+    }
+
+    isRightPressed() {
+      return this.keys.has("ArrowRight") || this.keys.has("KeyD");
+    }
+
+    isRotateCCWPressed() {
+      return (
+        this.keys.has("ArrowUp") ||
+        this.keys.has("KeyW") ||
+        this.keys.has("KeyQ")
+      );
+    }
+
+    isRotateCWPressed() {
+      return (
+        this.keys.has("ArrowDown") ||
+        this.keys.has("KeyS") ||
+        this.keys.has("KeyE")
+      );
+    }
+  }
+
+  /**
+   * Coordinates canvas sizing, devicePixelRatio scaling, and the Phase 3 render loop.
    */
   class Game {
     constructor(canvas, statusEl) {
@@ -789,16 +1276,74 @@
       this.sky = new SkyBackground(this.width, this.height);
       this.skyWhale = new SkyWhale(this.width, this.height);
       this.cloudDock = new CloudDockEnvironment(this.width, this.height);
+      this.playerWinch = new PlayerWinch(this.cloudDock);
+      this.input = new InputController();
       this.lastTimestamp = 0;
 
       this.handleResize = this.handleResize.bind(this);
+      this.handleKeyDown = this.handleKeyDown.bind(this);
+      this.handleKeyUp = this.handleKeyUp.bind(this);
+      this.handlePointerMove = this.handlePointerMove.bind(this);
+      this.handlePointerDown = this.handlePointerDown.bind(this);
+      this.handlePointerUp = this.handlePointerUp.bind(this);
+      this.handleWheel = this.handleWheel.bind(this);
       this.frame = this.frame.bind(this);
     }
 
     start() {
       this.handleResize();
       window.addEventListener("resize", this.handleResize);
+      window.addEventListener("keydown", this.handleKeyDown);
+      window.addEventListener("keyup", this.handleKeyUp);
+      this.canvas.addEventListener("pointermove", this.handlePointerMove);
+      this.canvas.addEventListener("pointerdown", this.handlePointerDown);
+      window.addEventListener("pointerup", this.handlePointerUp);
+      this.canvas.addEventListener("wheel", this.handleWheel, { passive: true });
       requestAnimationFrame(this.frame);
+    }
+
+    getCanvasCoords(event) {
+      const rect =
+        typeof this.canvas.getBoundingClientRect === "function"
+          ? this.canvas.getBoundingClientRect()
+          : { left: 0, top: 0 };
+      return {
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top
+      };
+    }
+
+    handleKeyDown(event) {
+      this.input.onKeyDown(event.code);
+    }
+
+    handleKeyUp(event) {
+      this.input.onKeyUp(event.code);
+    }
+
+    handlePointerMove(event) {
+      const coords = this.getCanvasCoords(event);
+      this.input.onPointerMove(coords.x, coords.y);
+      this.playerWinch.aimAt(coords.x, coords.y);
+    }
+
+    handlePointerDown(event) {
+      const coords = this.getCanvasCoords(event);
+      this.input.onPointerDown(coords.x, coords.y);
+      this.playerWinch.aimAt(coords.x, coords.y);
+    }
+
+    handlePointerUp() {
+      this.input.onPointerUp();
+    }
+
+    handleWheel(event) {
+      const delta = Math.sign(event.deltaY) * 0.08;
+      if (delta !== 0) {
+        this.playerWinch.aimMode = "keyboard";
+        this.playerWinch.setAimAngle(this.playerWinch.aimAngle + delta);
+        this.playerWinch.spoolAngle += delta * 2.4;
+      }
     }
 
     handleResize() {
@@ -813,18 +1358,22 @@
       this.sky.resize(this.width, this.height);
       this.skyWhale.resize(this.width, this.height);
       this.cloudDock.resize(this.width, this.height);
+      this.playerWinch.syncPositionToDock();
+      this.updateStatusText();
+    }
 
-      if (this.statusEl) {
-        const dockCount = this.cloudDock.platforms.length;
-        const bridgeCount = this.cloudDock.bridges.length;
-        this.statusEl.textContent = `Cloud Dock Active · ${dockCount} Docks · ${bridgeCount} Bridges · ${this.width}×${this.height}`;
-      }
+    updateStatusText() {
+      if (!this.statusEl) return;
+      const angleDeg = this.playerWinch.getAimDegrees();
+      this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Winch ${angleDeg}° · ${this.width}×${this.height}`;
     }
 
     update(dt) {
       this.sky.update(dt);
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
+      this.playerWinch.update(dt, this.input);
+      this.updateStatusText();
     }
 
     draw() {
@@ -832,6 +1381,7 @@
       this.sky.drawBackdrop(this.ctx);
       this.skyWhale.draw(this.ctx);
       this.cloudDock.draw(this.ctx);
+      this.playerWinch.draw(this.ctx);
       this.sky.drawForegroundClouds(this.ctx);
     }
 
@@ -859,9 +1409,12 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       SKY_CONFIG,
+      WINCH_CONFIG,
       SkyBackground,
       SkyWhale,
       CloudDockEnvironment,
+      PlayerWinch,
+      InputController,
       Game
     };
   }

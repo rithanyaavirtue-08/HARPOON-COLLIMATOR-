@@ -5,9 +5,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {
   SKY_CONFIG,
+  WINCH_CONFIG,
   SkyBackground,
   SkyWhale,
   CloudDockEnvironment,
+  PlayerWinch,
+  InputController,
   Game
 } = require("./game.js");
 
@@ -36,6 +39,8 @@ function createMockContext() {
     fillStyle: "",
     strokeStyle: "",
     lineWidth: 1,
+    lineCap: "butt",
+    lineDashOffset: 0,
     font: "",
     textAlign: "left",
     save() {},
@@ -44,6 +49,7 @@ function createMockContext() {
     rotate() {},
     scale() {},
     setTransform() {},
+    setLineDash() {},
     clearRect() {},
     beginPath() {},
     closePath() {},
@@ -89,8 +95,10 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 2/, "HTML HUD should reflect Phase 2");
+  assert.match(html, /Phase 3/, "HTML HUD should reflect Phase 3");
+  assert.match(html, /controls-hint/, "HTML should include keyboard & mouse controls hint");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
+  assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
 }
 
 function testSkyAndFloatingClouds() {
@@ -156,6 +164,77 @@ function testCloudDockAndBridges() {
   }
 }
 
+function testPlayerAndWinchControls() {
+  const dock = new CloudDockEnvironment(1280, 720);
+  const player = new PlayerWinch(dock);
+  const input = new InputController();
+  const bounds = dock.getPlayableBounds();
+
+  assert.ok(player.x >= bounds.minX && player.x <= bounds.maxX);
+  assert.equal(player.zoneLabel, "DOCK A · EMITTER PIER");
+
+  // Keyboard right movement across Dock A onto Sky Bridge
+  const startX = player.x;
+  input.onKeyDown("KeyD");
+  for (let i = 0; i < 50; i++) {
+    player.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyD");
+  assert.ok(player.x > startX + 180, "Player should move right with KeyD");
+  assert.ok(player.wheelAngle > 0, "Winch wheels should rotate as cart moves");
+  assert.equal(player.zoneLabel, "SKY BRIDGE");
+
+  // Continue onto Dock B using ArrowRight
+  input.onKeyDown("ArrowRight");
+  for (let i = 0; i < 55; i++) {
+    player.update(1 / 60, input);
+  }
+  input.onKeyUp("ArrowRight");
+  assert.equal(player.zoneLabel, "DOCK B · RELAY DECK");
+
+  // Keyboard left movement & left boundary clamping
+  input.onKeyDown("ArrowLeft");
+  for (let i = 0; i < 240; i++) {
+    player.update(1 / 60, input);
+  }
+  input.onKeyUp("ArrowLeft");
+  assert.equal(player.x, bounds.minX, "Player should clamp at left dock boundary");
+
+  // Keyboard winch rotation (CCW with W / Q / ArrowUp, CW with S / E / ArrowDown)
+  const initialAngle = player.aimAngle;
+  input.onKeyDown("KeyW");
+  for (let i = 0; i < 20; i++) {
+    player.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyW");
+  assert.ok(player.aimAngle < initialAngle, "KeyW should rotate winch upward/CCW");
+
+  const raisedAngle = player.aimAngle;
+  input.onKeyDown("KeyE");
+  for (let i = 0; i < 20; i++) {
+    player.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyE");
+  assert.ok(player.aimAngle > raisedAngle, "KeyE should rotate winch CW");
+
+  // Mouse aiming and clamp to upper sky arc
+  const pivot = player.getWinchPivot();
+  player.aimAt(pivot.x - 160, pivot.y - 120);
+  assert.equal(player.aimMode, "mouse");
+  assert.equal(player.facing, -1);
+  assert.ok(
+    player.aimAngle >= WINCH_CONFIG.minAimAngle &&
+      player.aimAngle <= WINCH_CONFIG.maxAimAngle
+  );
+
+  // Mouse hold reels spool
+  const spoolBefore = player.spoolAngle;
+  input.onPointerDown(pivot.x + 120, pivot.y - 90);
+  player.update(0.25, input);
+  input.onPointerUp();
+  assert.ok(player.spoolAngle > spoolBefore, "Holding mouse should rotate winch spool");
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -174,7 +253,7 @@ function testFullGameRenderLoop() {
 
   assert.equal(mockCanvas.width, 2560);
   assert.equal(mockCanvas.height, 1440);
-  assert.match(statusEl.textContent, /3 Docks · 2 Bridges · 1280×720/);
+  assert.match(statusEl.textContent, /Winch 45° · 1280×720/);
 
   for (let i = 0; i < 120; i++) {
     game.update(1 / 60);
@@ -185,7 +264,7 @@ function testFullGameRenderLoop() {
   assert.ok(ctx.counts.arc > 0, "Sun, clouds, and lanterns should render");
   assert.ok(ctx.counts.bezierCurveTo > 0, "Sky-whale body curves should render");
   assert.ok(ctx.counts.quadraticCurveTo > 0, "Sky bridges & fins should render");
-  assert.ok(ctx.counts.fillText > 0, "Dock labels should render");
+  assert.ok(ctx.counts.fillText > 0, "Dock & angle labels should render");
 
   delete global.window;
 }
@@ -195,8 +274,9 @@ function run() {
   testSkyAndFloatingClouds();
   testSkyWhale();
   testCloudDockAndBridges();
+  testPlayerAndWinchControls();
   testFullGameRenderLoop();
-  console.log("All Phase 2 environment tests passed (5/5 suites).");
+  console.log("All Phase 3 player & winch tests passed (6/6 suites).");
 }
 
 run();
