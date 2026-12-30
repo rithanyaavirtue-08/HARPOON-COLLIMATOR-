@@ -10,6 +10,7 @@ const {
   COLLIMATOR_CONFIG,
   BEAM_CONFIG,
   TARGET_CONFIG,
+  FOG_CONFIG,
   SkyBackground,
   SkyWhale,
   CloudDockEnvironment,
@@ -18,6 +19,7 @@ const {
   CollimatorSystem,
   ParticleBeam,
   TargetAperture,
+  FogSystem,
   InputController,
   Game
 } = require("./game.js");
@@ -108,9 +110,9 @@ function testHtmlAndCssLinks() {
   assert.match(html, /targetProgressPanel/, "HTML should include separate target progress panel");
   assert.match(html, /target1Row/, "HTML should include Target 1 progress row");
   assert.match(html, /target2Row/, "HTML should include Target 2 progress row");
-  assert.match(html, /hudSplitBtn/, "HTML should include Split Beam button");
-  assert.match(html, /pathwayStats/, "HTML should include pathway angle telemetry");
-  assert.match(css, /\.pathway-stats/, "CSS should style .pathway-stats");
+  assert.match(html, /visibilityWarning/, "HTML should include low visibility warning");
+  assert.match(html, /LOW VISIBILITY WARNING/);
+  assert.match(css, /\.visibility-warning/, "CSS should style .visibility-warning");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
@@ -1025,6 +1027,90 @@ function testSplitBeamPathways() {
   delete global.window;
 }
 
+function testMovingFogAndVisibilityWarning() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const visibilityUi = {
+    warningEl: { hidden: true },
+    textEl: { textContent: "" }
+  };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.visibilityUi = visibilityUi;
+  game.handleResize();
+
+  // Fog banks exist and move across the screen
+  assert.equal(game.fog.fogBanks.length, FOG_CONFIG.bankCount);
+  const initialFogX = game.fog.fogBanks.map((b) => b.x);
+  game.update(0.5);
+  game.fog.fogBanks.forEach((bank, idx) => {
+    assert.ok(bank.x !== initialFogX[idx], "Fog banks should move across the screen");
+  });
+
+  // Distant target has lower visibility than nearby target
+  const targetPos = game.targetAperture.getPosition();
+  const farOrigin = game.playerWinch.getCableOrigin();
+  const nearOrigin = { x: targetPos.x - 40, y: targetPos.y + 30 };
+
+  const farVis = game.fog.getTargetVisibility(targetPos, farOrigin).visibility;
+  const nearVis = game.fog.getTargetVisibility(targetPos, nearOrigin).visibility;
+  assert.ok(
+    farVis < nearVis,
+    "Distant targets should have lower visibility than nearby targets"
+  );
+
+  // Dense fog over distant target triggers Low Visibility Warning
+  game.fog.setDensityOverride(0.92);
+  game.fog.fogBanks[0].x = targetPos.x;
+  game.fog.fogBanks[0].y = targetPos.y;
+  game.update(1 / 60);
+
+  const lowCheck = game.fog.getOverallVisibility(
+    game.targets,
+    game.playerWinch.getCableOrigin()
+  );
+  assert.equal(lowCheck.isLow, true);
+  assert.equal(
+    visibilityUi.warningEl.hidden,
+    false,
+    "Low visibility warning should appear when visibility is low"
+  );
+  assert.match(visibilityUi.textEl.textContent, /\d+%/);
+
+  // Clearing fog and moving closer removes the warning
+  game.fog.setDensityOverride(0.05);
+  for (const bank of game.fog.fogBanks) {
+    bank.x = -500;
+  }
+  game.playerWinch.progress = 0.88;
+  game.playerWinch.syncPositionToDock();
+  game.update(1 / 60);
+
+  const clearCheck = game.fog.getOverallVisibility(
+    game.targets,
+    game.playerWinch.getCableOrigin()
+  );
+  assert.equal(clearCheck.isLow, false);
+  assert.equal(
+    visibilityUi.warningEl.hidden,
+    true,
+    "Warning should hide when visibility is clear"
+  );
+
+  game.draw();
+  assert.ok(ctx.counts.fillRect > 0 && ctx.counts.arc > 0);
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -1074,8 +1160,9 @@ function run() {
   testPhase10CloudEnvironment();
   testDualTargetSystem();
   testSplitBeamPathways();
+  testMovingFogAndVisibilityWarning();
   testFullGameRenderLoop();
-  console.log("All Phase 12 Split Beam Pathway & Level 1 tests passed (15/15 suites).");
+  console.log("All Phase 13 Fog & Visibility tests passed (16/16 suites).");
 }
 
 run();

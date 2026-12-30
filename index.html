@@ -12,10 +12,19 @@
     <canvas id="gameCanvas" aria-label="Harpoon Collimator Game Canvas"></canvas>
 
     <header class="hud" aria-label="Game status">
-      <div class="hud-card">
-        <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
-        <h1 id="hudTitle" class="hud-title">Level 1: Basic Beam Alignment</h1>
-        <p id="hudSubtitle" class="hud-subtitle">Phase 10 · Expanded Cloud Dock &amp; Storm Clouds</p>
+      <div class="hud-left">
+        <div class="hud-card">
+          <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
+          <h1 id="hudTitle" class="hud-title">Level 1: Basic Beam Alignment</h1>
+          <p id="hudSubtitle" class="hud-subtitle">Phase 13 · Moving Fog &amp; Visibility Warning</p>
+        </div>
+
+        <div id="visibilityWarning" class="visibility-warning" role="alert" hidden>
+          <span class="warning-badge">LOW VISIBILITY WARNING</span>
+          <p id="visibilityWarningText" class="warning-text">
+            Dense moving fog — distant targets obscured (42% visibility).
+          </p>
+        </div>
       </div>
 
       <div class="hud-right">

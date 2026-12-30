@@ -2837,13 +2837,16 @@
       this.isLocked = this.lockProgress >= 1;
     }
 
-    draw(ctx) {
+    draw(ctx, visibility = 1) {
       const pos = this.getPosition();
       const radius = TARGET_CONFIG.apertureRadius;
       const evalState = this.lastEvaluation;
       const pulse = 1 + Math.sin(this.elapsed * 4.2) * 0.08;
+      const clampedVis = Math.max(0.12, Math.min(1, visibility));
+      const visAlpha = 0.16 + clampedVis * 0.84;
 
       ctx.save();
+      ctx.globalAlpha = visAlpha;
 
       // Receiver pylon base & mast mounted on Dock C
       ctx.fillStyle = "#263f59";
@@ -2939,8 +2942,9 @@
         ctx.stroke();
       }
 
-      // Label above target aperture with separate progress
+      // Label above target aperture (fades further in dense fog)
       const pct = this.getProgressPercent();
+      ctx.globalAlpha = Math.max(0.15, clampedVis);
       ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
       ctx.fillStyle = this.isLocked ? "#9affdf" : "rgba(232, 246, 255, 0.9)";
       ctx.textAlign = "center";
@@ -2953,6 +2957,235 @@
         pos.x,
         pos.y - radius - 14
       );
+
+      // Local fog veil over obscured distant targets
+      if (clampedVis < 0.65) {
+        const veilAlpha = (0.65 - clampedVis) * 0.72;
+        ctx.globalAlpha = 1;
+        const veil = ctx.createRadialGradient(
+          pos.x,
+          pos.y,
+          6,
+          pos.x,
+          pos.y,
+          radius * 2.2
+        );
+        veil.addColorStop(0, `rgba(208, 228, 244, ${veilAlpha.toFixed(3)})`);
+        veil.addColorStop(1, "rgba(208, 228, 244, 0)");
+        ctx.fillStyle = veil;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, radius * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  const FOG_CONFIG = {
+    bankCount: 7,
+    minSpeed: 18,
+    maxSpeed: 42,
+    lowVisibilityThreshold: 0.58,
+    baseDensity: 0.42
+  };
+
+  /**
+   * Simulates moving atmospheric fog banks across the sky, reducing visibility
+   * of distant targets and reporting low-visibility conditions.
+   */
+  class FogSystem {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+      this.elapsed = 0;
+      this.densityOverride = null;
+      this.fogBanks = [];
+      this.populateFogBanks();
+    }
+
+    reset() {
+      this.elapsed = 0;
+      this.densityOverride = null;
+      this.populateFogBanks();
+    }
+
+    resize(width, height) {
+      const prevWidth = this.width || width;
+      const prevHeight = this.height || height;
+      this.width = width;
+      this.height = height;
+
+      if (this.fogBanks.length === 0) {
+        this.populateFogBanks();
+        return;
+      }
+
+      const scaleX = width / prevWidth;
+      const scaleY = height / prevHeight;
+      for (const bank of this.fogBanks) {
+        bank.x *= scaleX;
+        bank.y *= scaleY;
+        bank.rx *= scaleX;
+        bank.ry *= scaleY;
+      }
+    }
+
+    populateFogBanks() {
+      this.fogBanks = [];
+      for (let i = 0; i < FOG_CONFIG.bankCount; i++) {
+        const bank = this.createFogBank(true, i);
+        bank.x = ((i + 0.5) / FOG_CONFIG.bankCount) * this.width;
+        this.fogBanks.push(bank);
+      }
+    }
+
+    createFogBank(initial = false, index = 0) {
+      const rx = this.width * (0.14 + Math.random() * 0.14);
+      const ry = this.height * (0.07 + Math.random() * 0.06);
+      const speedRange = FOG_CONFIG.maxSpeed - FOG_CONFIG.minSpeed;
+      return {
+        x: initial ? Math.random() * this.width : -rx - Math.random() * 100,
+        y: this.height * (0.18 + ((index % 5) * 0.14) + Math.random() * 0.05),
+        rx,
+        ry,
+        speed: FOG_CONFIG.minSpeed + Math.random() * speedRange,
+        baseOpacity: 0.14 + Math.random() * 0.12,
+        phase: Math.random() * Math.PI * 2
+      };
+    }
+
+    setDensityOverride(value) {
+      this.densityOverride =
+        value === null || value === undefined
+          ? null
+          : Math.max(0, Math.min(1, value));
+    }
+
+    getDensityWave() {
+      if (this.densityOverride !== null) {
+        return this.densityOverride;
+      }
+      return Math.max(
+        0.1,
+        Math.min(
+          0.95,
+          FOG_CONFIG.baseDensity + 0.34 * Math.sin(this.elapsed * 0.5)
+        )
+      );
+    }
+
+    getTargetVisibility(targetPos, playerOrigin) {
+      const dist = Math.hypot(
+        targetPos.x - playerOrigin.x,
+        targetPos.y - playerOrigin.y
+      );
+      const maxSpan = Math.max(420, this.width * 0.72);
+      const distRatio = Math.min(1.4, dist / maxSpan);
+      const density = this.getDensityWave();
+      const distancePenalty = Math.min(
+        0.56,
+        distRatio * (0.28 + density * 0.38)
+      );
+
+      let fogOverlap = 0;
+      for (const bank of this.fogBanks) {
+        const nx = (targetPos.x - bank.x) / Math.max(1, bank.rx);
+        const ny = (targetPos.y - bank.y) / Math.max(1, bank.ry);
+        const normSq = nx * nx + ny * ny;
+        if (normSq < 1.35) {
+          const factor = 1 - normSq / 1.35;
+          fogOverlap += factor * (0.18 + density * 0.14);
+        }
+      }
+      fogOverlap = Math.min(0.38, fogOverlap);
+
+      const visibility = Math.max(
+        0.14,
+        Math.min(1, 1 - distancePenalty - fogOverlap)
+      );
+      return {
+        visibility,
+        distRatio,
+        fogOverlap
+      };
+    }
+
+    getOverallVisibility(targets, playerOrigin) {
+      const list = Array.isArray(targets) ? targets : targets ? [targets] : [];
+      if (list.length === 0) {
+        const base = Math.max(0.2, 1 - this.getDensityWave() * 0.5);
+        return {
+          minVisibility: base,
+          avgVisibility: base,
+          percent: Math.round(base * 100),
+          isLow: base <= FOG_CONFIG.lowVisibilityThreshold
+        };
+      }
+
+      let minVis = 1;
+      let sumVis = 0;
+      for (const target of list) {
+        const info = this.getTargetVisibility(target.getPosition(), playerOrigin);
+        minVis = Math.min(minVis, info.visibility);
+        sumVis += info.visibility;
+      }
+      const avgVis = sumVis / list.length;
+      return {
+        minVisibility: minVis,
+        avgVisibility: avgVis,
+        percent: Math.round(minVis * 100),
+        isLow: minVis <= FOG_CONFIG.lowVisibilityThreshold
+      };
+    }
+
+    update(dt) {
+      this.elapsed += dt;
+      for (let i = 0; i < this.fogBanks.length; i++) {
+        const bank = this.fogBanks[i];
+        bank.x += bank.speed * dt;
+        if (bank.x - bank.rx > this.width + 110) {
+          Object.assign(bank, this.createFogBank(false, i));
+        }
+      }
+    }
+
+    draw(ctx) {
+      const density = this.getDensityWave();
+      ctx.save();
+
+      // Atmospheric moving haze veil across the screen
+      const hazeAlpha = 0.04 + density * 0.16;
+      ctx.fillStyle = `rgba(206, 228, 244, ${hazeAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, this.width, this.height);
+
+      // Layered drifting fog banks across the sky & dock corridor
+      for (const bank of this.fogBanks) {
+        const bobY = Math.sin(this.elapsed * 0.7 + bank.phase) * 8;
+        const opacity = bank.baseOpacity * (0.65 + density * 0.75);
+        const radius = Math.max(bank.rx, bank.ry);
+        const grad = ctx.createRadialGradient(
+          bank.x,
+          bank.y + bobY,
+          radius * 0.12,
+          bank.x,
+          bank.y + bobY,
+          radius
+        );
+        grad.addColorStop(0, `rgba(222, 238, 250, ${opacity.toFixed(3)})`);
+        grad.addColorStop(0.55, `rgba(204, 226, 244, ${(opacity * 0.55).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(204, 226, 244, 0)");
+
+        ctx.save();
+        ctx.translate(bank.x, bank.y + bobY);
+        ctx.scale(1, bank.ry / Math.max(1, bank.rx));
+        ctx.translate(-bank.x, -(bank.y + bobY));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(bank.x, bank.y + bobY, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
 
       ctx.restore();
     }
@@ -3165,6 +3398,7 @@
       this.playerWinch = new PlayerWinch(this.cloudDock);
       this.cable = new CableSystem(this.cloudDock, this.playerWinch);
       this.collimator = new CollimatorSystem();
+      this.fog = new FogSystem(this.width, this.height);
       this.particleBeam = new ParticleBeam(
         this.playerWinch,
         this.width,
@@ -3182,6 +3416,7 @@
 
       this.collimatorUi = null;
       this.targetProgressUi = null;
+      this.visibilityUi = null;
       this.alignmentBannerEl = null;
       this.alignmentDetailEl = null;
       this.hudTitleEl = null;
@@ -3215,6 +3450,10 @@
               fillEl: document.getElementById("target2Fill")
             }
           ]
+        };
+        this.visibilityUi = {
+          warningEl: document.getElementById("visibilityWarning"),
+          textEl: document.getElementById("visibilityWarningText")
         };
         this.alignmentBannerEl = document.getElementById("alignmentBanner");
         this.alignmentDetailEl = document.getElementById("alignmentDetail");
@@ -3347,8 +3586,8 @@
       if (this.hudSubtitleEl) {
         this.hudSubtitleEl.textContent =
           this.level >= 2
-            ? "Phase 12 · Split Beam Pathways & Dual Targets"
-            : "Phase 10 · Expanded Cloud Dock & Storm Clouds";
+            ? "Phase 13 · Dual Targets, Split Beam & Moving Fog"
+            : "Phase 13 · Moving Fog & Visibility Warning";
       }
       if (this.hudDualBtn) {
         this.hudDualBtn.textContent =
@@ -3415,6 +3654,7 @@
       this.playerWinch.reset();
       this.cable.reset();
       this.collimator.setFocus(COLLIMATOR_CONFIG.defaultFocus);
+      this.fog.reset();
       this.particleBeam.reset(this.level >= 2);
       for (const target of this.targets) {
         target.reset();
@@ -3434,6 +3674,20 @@
         this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
           ? "Single Beam"
           : "Split Beam";
+      }
+
+      if (this.visibilityUi) {
+        const visInfo = this.fog.getOverallVisibility(
+          this.targets,
+          this.playerWinch.getCableOrigin()
+        );
+        const showWarning = visInfo.isLow && !this.levelCompleted;
+        if (this.visibilityUi.warningEl) {
+          this.visibilityUi.warningEl.hidden = !showWarning;
+        }
+        if (this.visibilityUi.textEl && showWarning) {
+          this.visibilityUi.textEl.textContent = `Dense moving fog — distant target visibility ${visInfo.percent}%. Move closer or track with beam.`;
+        }
       }
 
       if (this.alignmentBannerEl) {
@@ -3550,6 +3804,7 @@
       this.sky.resize(this.width, this.height);
       this.skyWhale.resize(this.width, this.height);
       this.cloudDock.resize(this.width, this.height);
+      this.fog.resize(this.width, this.height);
       this.playerWinch.syncPositionToDock();
       this.cable.resetToEndpoints();
       this.particleBeam.resize(this.width, this.height);
@@ -3637,6 +3892,20 @@
           : "Split Beam";
       }
 
+      if (this.visibilityUi) {
+        const visInfo = this.fog.getOverallVisibility(
+          this.targets,
+          this.playerWinch.getCableOrigin()
+        );
+        const showWarning = visInfo.isLow && !this.levelCompleted;
+        if (this.visibilityUi.warningEl) {
+          this.visibilityUi.warningEl.hidden = !showWarning;
+        }
+        if (this.visibilityUi.textEl && showWarning) {
+          this.visibilityUi.textEl.textContent = `Dense moving fog — distant target visibility ${visInfo.percent}%. Move closer or track with beam.`;
+        }
+      }
+
       if (this.alignmentBannerEl) {
         this.alignmentBannerEl.hidden = !allLocked || this.levelCompleted;
         if (allLocked && this.alignmentDetailEl) {
@@ -3655,6 +3924,7 @@
       this.sky.update(dt);
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
+      this.fog.update(dt);
 
       const origin = this.playerWinch.getCableOrigin();
 
@@ -3718,9 +3988,12 @@
       this.skyWhale.draw(this.ctx);
       this.cloudDock.draw(this.ctx);
       this.cable.draw(this.ctx);
+      const origin = this.playerWinch.getCableOrigin();
       for (const target of this.targets) {
-        target.draw(this.ctx);
+        const vis = this.fog.getTargetVisibility(target.getPosition(), origin);
+        target.draw(this.ctx, vis.visibility);
       }
+      this.fog.draw(this.ctx);
       this.particleBeam.draw(this.ctx);
       this.playerWinch.draw(this.ctx, this.collimator);
       this.sky.drawForegroundClouds(this.ctx);
@@ -3755,6 +4028,7 @@
       COLLIMATOR_CONFIG,
       BEAM_CONFIG,
       TARGET_CONFIG,
+      FOG_CONFIG,
       SkyBackground,
       SkyWhale,
       CloudDockEnvironment,
@@ -3763,6 +4037,7 @@
       CollimatorSystem,
       ParticleBeam,
       TargetAperture,
+      FogSystem,
       InputController,
       Game
     };
