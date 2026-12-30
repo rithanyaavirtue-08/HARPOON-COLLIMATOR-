@@ -110,10 +110,9 @@ function testHtmlAndCssLinks() {
   assert.match(html, /targetProgressPanel/, "HTML should include separate target progress panel");
   assert.match(html, /target1Row/, "HTML should include Target 1 progress row");
   assert.match(html, /target2Row/, "HTML should include Target 2 progress row");
-  assert.match(html, /cablePanel/, "HTML should include cable tension panel");
-  assert.match(html, /cableTensionFill/, "HTML should include cable tension bar");
-  assert.match(html, /tensionWarning/, "HTML should include high cable tension warning");
-  assert.match(css, /\.cable-tension-fill/, "CSS should style .cable-tension-fill");
+  assert.match(html, /hudWinchBtn/, "HTML should include Active Winch switcher button");
+  assert.match(html, /Active: Winch 1/);
+  assert.match(css, /\.hud-btn-accent/, "CSS should style .hud-btn-accent");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
@@ -1191,6 +1190,118 @@ function testCableTensionSnapAndReset() {
   delete global.window;
 }
 
+function testMultipleWinchesAndControls() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const hudWinchBtn = { textContent: "" };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.hudWinchBtn = hudWinchBtn;
+  game.handleResize();
+
+  assert.equal(game.winches.length, 2, "Game should have 2 winch mechanisms");
+  const w1 = game.winches[0];
+  const w2 = game.winches[1];
+  assert.notEqual(w1.playerWinch.x, w2.playerWinch.x, "Winches should start at separate positions");
+  assert.equal(w1.cable.anchorSide, "right");
+  assert.equal(w2.cable.anchorSide, "left");
+  assert.equal(game.activeWinchIndex, 0);
+
+  // Control Winch 1 (KeyD + KeyW + KeyN + KeyR) -> Winch 2 unaffected
+  const w2StartX = w2.playerWinch.x;
+  const w2StartAngle = w2.playerWinch.aimAngle;
+  const w2StartFocus = w2.collimator.focus;
+  const w2StartSlack = w2.cable.slack;
+
+  game.input.onKeyDown("KeyD");
+  game.input.onKeyDown("KeyW");
+  game.input.onKeyDown("KeyN");
+  game.input.onKeyDown("KeyR");
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyD");
+  game.input.onKeyUp("KeyW");
+  game.input.onKeyUp("KeyN");
+  game.input.onKeyUp("KeyR");
+
+  assert.ok(w1.playerWinch.x > 200, "Winch 1 should move right");
+  assert.ok(w1.collimator.focus > w2StartFocus, "Winch 1 should narrow collimator");
+  assert.ok(w1.cable.slack < w2StartSlack, "Winch 1 should reel its cable");
+  assert.equal(w2.playerWinch.x, w2StartX, "Winch 2 position should stay unchanged");
+  assert.equal(w2.playerWinch.aimAngle, w2StartAngle, "Winch 2 angle should stay unchanged");
+  assert.equal(w2.collimator.focus, w2StartFocus, "Winch 2 focus should stay unchanged");
+
+  // Direct Winch 2 controls (KeyO / KeyI move, KeyH / KeyK rotate) while Winch 1 is active
+  const w1HoldX = w1.playerWinch.x;
+  const w1HoldAngle = w1.playerWinch.aimAngle;
+  game.input.onKeyDown("KeyO");
+  game.input.onKeyDown("KeyH");
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyO");
+  game.input.onKeyUp("KeyH");
+  assert.ok(w2.playerWinch.x > w2StartX, "KeyO should move Winch 2 right directly");
+  assert.ok(w2.playerWinch.aimAngle < w2StartAngle, "KeyH should rotate Winch 2 CCW directly");
+  assert.equal(w1.playerWinch.aimAngle, w1HoldAngle, "Direct Winch 2 controls should not rotate Winch 1");
+
+  // Switch active winch to Winch 2 via KeyU -> primary controls now steer Winch 2
+  game.input.onKeyDown("KeyU", false);
+  game.update(1 / 60);
+  assert.equal(game.activeWinchIndex, 1);
+  assert.equal(game.playerWinch, w2.playerWinch);
+  assert.equal(hudWinchBtn.textContent, "Active: Winch 2");
+
+  const w2SwitchX = w2.playerWinch.x;
+  const w1BeforeW2Move = w1.playerWinch.x;
+  game.input.onKeyDown("KeyA");
+  game.input.onKeyDown("KeyN");
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyA");
+  game.input.onKeyUp("KeyN");
+  assert.ok(w2.playerWinch.x < w2SwitchX, "KeyA should move active Winch 2 left");
+  assert.ok(w2.collimator.focus > w2StartFocus, "KeyN should narrow active Winch 2 collimator");
+  assert.equal(w1.playerWinch.x, w1BeforeW2Move, "Winch 1 should not move while Winch 2 is active");
+
+  // Test both winches simultaneously aligning Target 1 and Target 2 in Level 2
+  game.handleDualToggleClick();
+  assert.equal(game.level, 2);
+  w1.collimator.setFocus(0.95);
+  w2.collimator.setFocus(0.95);
+  w1.particleBeam.setSplitEnabled(false);
+  w2.particleBeam.setSplitEnabled(false);
+
+  for (let i = 0; i < 45; i++) {
+    const p1 = game.targets[0].getPosition();
+    const p2 = game.targets[1].getPosition();
+    w1.playerWinch.aimAt(p1.x, p1.y);
+    w2.playerWinch.aimAt(p2.x, p2.y);
+    game.update(1 / 60);
+  }
+
+  assert.equal(game.targets[0].lastEvaluation.status, "ALIGNED");
+  assert.equal(game.targets[0].lastEvaluation.winchId, "winch-1");
+  assert.equal(game.targets[1].lastEvaluation.status, "ALIGNED");
+  assert.equal(game.targets[1].lastEvaluation.winchId, "winch-2");
+  assert.equal(game.levelCompleted, true);
+
+  game.draw();
+  assert.ok(ctx.counts.arc > 0 && ctx.counts.stroke > 0);
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -1242,8 +1353,9 @@ function run() {
   testSplitBeamPathways();
   testMovingFogAndVisibilityWarning();
   testCableTensionSnapAndReset();
+  testMultipleWinchesAndControls();
   testFullGameRenderLoop();
-  console.log("All Phase 14 Cable Tension & Snap tests passed (17/17 suites).");
+  console.log("All Phase 15 Multiple Winches tests passed (18/18 suites).");
 }
 
 run();

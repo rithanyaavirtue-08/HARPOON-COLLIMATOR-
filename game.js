@@ -851,7 +851,19 @@
       };
     }
 
-    getAnchorPoint() {
+    getAnchorPoint(anchorSide = "right") {
+      if (anchorSide === "left") {
+        const emitter = this.platforms[0];
+        if (!emitter) {
+          return { x: this.width * 0.14, y: this.height * 0.62, label: "EMITTER ANCHOR" };
+        }
+        const left = emitter.cx - emitter.width * 0.5;
+        return {
+          x: left + 26,
+          y: emitter.y - 32,
+          label: "EMITTER ANCHOR"
+        };
+      }
       const receiver = this.platforms[this.platforms.length - 1];
       if (!receiver) {
         return { x: this.width * 0.8, y: this.height * 0.6, label: "ANCHOR" };
@@ -1093,17 +1105,29 @@
    * moving along the Cloud Dock platforms and suspension sky bridges.
    */
   class PlayerWinch {
-    constructor(dock) {
+    constructor(dock, options = {}) {
       this.dock = dock;
-      this.progress = 0.08;
+      this.id = options.id || "winch-1";
+      this.label = options.label || "W1";
+      this.initialProgress =
+        options.initialProgress !== undefined ? options.initialProgress : 0.08;
+      this.initialAimAngle =
+        options.initialAimAngle !== undefined
+          ? options.initialAimAngle
+          : -Math.PI / 4;
+      this.coatColor = options.coatColor || "#2b5876";
+      this.scarfColor = options.scarfColor || "#f28f3b";
+      this.visorColor = options.visorColor || "#76ecff";
+
+      this.progress = this.initialProgress;
       this.x = 0;
       this.y = 0;
       this.slope = 0;
       this.zoneLabel = "DOCK A · EMITTER PIER";
       this.vx = 0;
       this.carriageTilt = 0;
-      this.facing = 1;
-      this.aimAngle = -Math.PI / 4;
+      this.facing = Math.cos(this.initialAimAngle) >= 0 ? 1 : -1;
+      this.aimAngle = this.initialAimAngle;
       this.aimMode = "keyboard";
       this.spoolAngle = 0;
       this.spoolVelocity = 0;
@@ -1116,11 +1140,11 @@
     }
 
     reset() {
-      this.progress = 0.08;
+      this.progress = this.initialProgress;
       this.vx = 0;
       this.carriageTilt = 0;
-      this.facing = 1;
-      this.aimAngle = -Math.PI / 4;
+      this.facing = Math.cos(this.initialAimAngle) >= 0 ? 1 : -1;
+      this.aimAngle = this.initialAimAngle;
       this.aimMode = "keyboard";
       this.spoolAngle = 0;
       this.spoolVelocity = 0;
@@ -1178,14 +1202,16 @@
       return Math.round((-this.aimAngle * 180) / Math.PI);
     }
 
-    update(dt, input, allowAim = true) {
+    update(dt, input, allowAim = true, directControls = null) {
       this.elapsed += dt;
 
-      const moveAxis =
-        (input.isRightPressed() ? 1 : 0) - (input.isLeftPressed() ? 1 : 0);
-      const rotateAxis =
-        (input.isRotateCWPressed() ? 1 : 0) -
-        (input.isRotateCCWPressed() ? 1 : 0);
+      const moveAxis = directControls
+        ? directControls.moveAxis || 0
+        : (input.isRightPressed() ? 1 : 0) - (input.isLeftPressed() ? 1 : 0);
+      const rotateAxis = directControls
+        ? directControls.rotateAxis || 0
+        : (input.isRotateCWPressed() ? 1 : 0) -
+          (input.isRotateCCWPressed() ? 1 : 0);
 
       const targetVx = moveAxis * WINCH_CONFIG.moveSpeed;
       if (moveAxis !== 0) {
@@ -1239,15 +1265,15 @@
             this.aimAngle + rotateAxis * WINCH_CONFIG.rotateSpeed * dt
           );
           this.spoolAngle += (this.aimAngle - prevAngle) * 2.4;
-        } else if (this.aimMode === "mouse" && input.pointer.active) {
+        } else if (!directControls && this.aimMode === "mouse" && input.pointer.active) {
           const prevAngle = this.aimAngle;
           this.aimAt(input.pointer.x, input.pointer.y);
           this.spoolAngle += (this.aimAngle - prevAngle) * 2.0;
         }
       }
 
-      this.reeling = input.isReelInPressed();
-      this.payingOut = input.isSlackenPressed();
+      this.reeling = !directControls && input.isReelInPressed();
+      this.payingOut = !directControls && input.isSlackenPressed();
       if (this.reeling) {
         this.spoolVelocity = -6.2;
       } else if (this.payingOut) {
@@ -1261,13 +1287,21 @@
       this.spoolAngle += this.spoolVelocity * dt;
     }
 
-    draw(ctx, collimator = null) {
+    draw(ctx, collimator = null, isActive = true) {
       const pivot = this.getWinchPivot();
-      this.drawSightline(ctx, pivot);
+      this.drawSightline(ctx, pivot, isActive);
 
       ctx.save();
       ctx.translate(this.x, this.y);
       ctx.rotate(this.slope * 0.65 + this.carriageTilt);
+
+      if (isActive) {
+        ctx.strokeStyle = "rgba(111, 255, 224, 0.65)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 26, 6, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       // Draw operator behind/beside the winch carriage
       this.drawPlayerCharacter(ctx);
@@ -1277,14 +1311,16 @@
       ctx.restore();
     }
 
-    drawSightline(ctx, pivot) {
-      const rayLength = 155;
+    drawSightline(ctx, pivot, isActive = true) {
+      const rayLength = isActive ? 155 : 95;
       const tipX = pivot.x + Math.cos(this.aimAngle) * rayLength;
       const tipY = pivot.y + Math.sin(this.aimAngle) * rayLength;
 
       ctx.save();
       // Subtle alignment arc
-      ctx.strokeStyle = "rgba(117, 230, 255, 0.38)";
+      ctx.strokeStyle = isActive
+        ? "rgba(117, 230, 255, 0.38)"
+        : "rgba(160, 210, 240, 0.2)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(pivot.x, pivot.y, 44, -Math.PI + 0.08, -0.08);
@@ -1293,7 +1329,9 @@
       // Dashed optical guide beam from winch barrel
       ctx.strokeStyle = this.reeling
         ? "rgba(110, 255, 214, 0.85)"
-        : "rgba(126, 234, 255, 0.65)";
+        : isActive
+          ? "rgba(126, 234, 255, 0.65)"
+          : "rgba(165, 215, 245, 0.35)";
       ctx.lineWidth = 2;
       ctx.setLineDash([7, 6]);
       ctx.lineDashOffset = -this.elapsed * 32;
@@ -1310,11 +1348,12 @@
       ctx.arc(tipX, tipY, 5, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Compact angle badge near winch
+      // Compact winch tag & angle badge near winch
       ctx.font = '700 11px "Segoe UI", system-ui, sans-serif';
-      ctx.fillStyle = "rgba(232, 248, 255, 0.92)";
+      ctx.fillStyle = isActive ? "#9affdf" : "rgba(220, 238, 255, 0.78)";
       ctx.textAlign = "center";
-      ctx.fillText(`${this.getAimDegrees()}°`, pivot.x, pivot.y - 54);
+      const prefix = isActive ? `ACTIVE ${this.label}` : this.label;
+      ctx.fillText(`${prefix} · ${this.getAimDegrees()}°`, pivot.x, pivot.y - 54);
 
       ctx.restore();
     }
@@ -1345,7 +1384,7 @@
       ctx.fillRect(1 - stride, -4, 6, 4);
 
       // Skyfarer coat torso
-      ctx.fillStyle = "#2b5876";
+      ctx.fillStyle = this.coatColor;
       drawRoundedRectPath(ctx, -8, -34 + breath, 16, 20, 4);
       ctx.fill();
 
@@ -1355,7 +1394,7 @@
 
       // Flowing scarf
       const scarfWave = Math.sin(this.elapsed * 3.8 + this.walkPhase) * 2.5;
-      ctx.strokeStyle = "#f28f3b";
+      ctx.strokeStyle = this.scarfColor;
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(0, -33 + breath);
@@ -1379,7 +1418,7 @@
       ctx.fill();
 
       // Optical visor goggles
-      ctx.fillStyle = "#76ecff";
+      ctx.fillStyle = this.visorColor;
       ctx.fillRect(this.facing > 0 ? 1 : -6, -42 + breath, 5, 3);
 
       // Arm reaching toward the winch carriage crank
@@ -1531,9 +1570,10 @@
    * snapping, and reset effects.
    */
   class CableSystem {
-    constructor(dock, playerWinch) {
+    constructor(dock, playerWinch, anchorSide = "right") {
       this.dock = dock;
       this.playerWinch = playerWinch;
+      this.anchorSide = anchorSide;
       this.slack = CABLE_CONFIG.defaultSlack;
       this.elapsed = 0;
       this.nodes = [];
@@ -1547,6 +1587,10 @@
       this.snapIndex = Math.floor(CABLE_CONFIG.segmentCount / 2);
       this.reattachFlash = 0;
       this.resetToEndpoints();
+    }
+
+    getAnchor() {
+      return this.dock.getAnchorPoint(this.anchorSide);
     }
 
     reset() {
@@ -1566,7 +1610,7 @@
       this.reset();
       this.reattachFlash = 1;
       const start = this.playerWinch.getCableOrigin();
-      const end = this.dock.getAnchorPoint();
+      const end = this.getAnchor();
       for (const pt of [start, end]) {
         for (let i = 0; i < 6; i++) {
           const angle = (i / 6) * Math.PI * 2;
@@ -1586,7 +1630,7 @@
 
     resetToEndpoints() {
       const start = this.playerWinch.getCableOrigin();
-      const end = this.dock.getAnchorPoint();
+      const end = this.getAnchor();
       const count = CABLE_CONFIG.segmentCount + 1;
       const dist = Math.hypot(end.x - start.x, end.y - start.y);
       const sagAmount = dist * Math.sqrt(0.375 * this.slack);
@@ -1732,7 +1776,7 @@
       });
 
       const start = this.playerWinch.getCableOrigin();
-      const end = this.dock.getAnchorPoint();
+      const end = this.getAnchor();
       const lastIdx = this.nodes.length - 1;
 
       if (this.isSnapped) {
@@ -1898,7 +1942,7 @@
 
     draw(ctx) {
       if (this.nodes.length < 2) return;
-      const anchor = this.dock.getAnchorPoint();
+      const anchor = this.getAnchor();
       const tensionPct = this.getTensionPercent();
       const tensionState = this.getTensionState();
 
@@ -3035,11 +3079,10 @@
       };
     }
 
-    evaluateAlignment(beam, origin) {
-      const pathways =
-        typeof beam.getPathways === "function"
-          ? beam.getPathways()
-          : [{ id: 1, angle: beam.angle }];
+    evaluateAlignment(beamOrList, origin = null) {
+      const entries = Array.isArray(beamOrList)
+        ? beamOrList
+        : [{ beam: beamOrList, origin }];
       const rank = {
         ALIGNED: 4,
         NEEDS_COLLIMATION: 3,
@@ -3049,22 +3092,35 @@
       };
 
       let best = null;
-      for (const pathway of pathways) {
-        const result = this.evaluatePathway(beam, origin, pathway.angle, pathway.id);
-        if (
-          !best ||
-          rank[result.status] > rank[best.status] ||
-          (rank[result.status] === rank[best.status] && result.perpDist < best.perpDist)
-        ) {
-          best = result;
+      for (const entry of entries) {
+        if (!entry || !entry.beam || !entry.origin) continue;
+        const pathways =
+          typeof entry.beam.getPathways === "function"
+            ? entry.beam.getPathways()
+            : [{ id: 1, angle: entry.beam.angle }];
+        for (const pathway of pathways) {
+          const result = this.evaluatePathway(
+            entry.beam,
+            entry.origin,
+            pathway.angle,
+            pathway.id
+          );
+          result.winchId = entry.winchId || "winch-1";
+          if (
+            !best ||
+            rank[result.status] > rank[best.status] ||
+            (rank[result.status] === rank[best.status] && result.perpDist < best.perpDist)
+          ) {
+            best = result;
+          }
         }
       }
       return best;
     }
 
-    update(dt, beam, origin) {
+    update(dt, beamOrList, origin = null) {
       this.elapsed += dt;
-      this.lastEvaluation = this.evaluateAlignment(beam, origin);
+      this.lastEvaluation = this.evaluateAlignment(beamOrList, origin);
 
       if (this.latchOnLock && this.isLocked) {
         this.lockProgress = 1;
@@ -3453,6 +3509,7 @@
       this.collimatorToggleQueued = false;
       this.splitToggleQueued = false;
       this.cableResetQueued = false;
+      this.winchSwitchQueued = false;
       this.selectedPathwayQueued = null;
       this.nextLevelQueued = false;
       this.restartQueued = false;
@@ -3484,6 +3541,9 @@
       }
       if (code === "KeyT" && !repeat) {
         this.cableResetQueued = true;
+      }
+      if (code === "KeyU" && !repeat) {
+        this.winchSwitchQueued = true;
       }
       if (code === "Digit1" && !repeat) {
         this.selectedPathwayQueued = 1;
@@ -3539,6 +3599,12 @@
     consumeCableReset() {
       if (!this.cableResetQueued) return false;
       this.cableResetQueued = false;
+      return true;
+    }
+
+    consumeWinchSwitch() {
+      if (!this.winchSwitchQueued) return false;
+      this.winchSwitchQueued = false;
       return true;
     }
 
@@ -3618,6 +3684,22 @@
       return this.keys.has("KeyL");
     }
 
+    isWinch2LeftPressed() {
+      return this.keys.has("KeyI");
+    }
+
+    isWinch2RightPressed() {
+      return this.keys.has("KeyO");
+    }
+
+    isWinch2CCWPressed() {
+      return this.keys.has("KeyH");
+    }
+
+    isWinch2CWPressed() {
+      return this.keys.has("KeyK");
+    }
+
     isNarrowPressed() {
       return this.keys.has("KeyN") || this.keys.has("BracketRight");
     }
@@ -3641,8 +3723,10 @@
     }
   }
 
+  const IDLE_INPUT = new InputController();
+
   /**
-   * Coordinates canvas sizing, devicePixelRatio scaling, and the Phase 3 render loop.
+   * Coordinates canvas sizing, devicePixelRatio scaling, and the multi-winch render loop.
    */
   class Game {
     constructor(canvas, statusEl) {
@@ -3654,16 +3738,32 @@
       this.sky = new SkyBackground(this.width, this.height);
       this.skyWhale = new SkyWhale(this.width, this.height);
       this.cloudDock = new CloudDockEnvironment(this.width, this.height);
-      this.playerWinch = new PlayerWinch(this.cloudDock);
-      this.cable = new CableSystem(this.cloudDock, this.playerWinch);
-      this.collimator = new CollimatorSystem();
       this.fog = new FogSystem(this.width, this.height);
-      this.particleBeam = new ParticleBeam(
-        this.playerWinch,
-        this.width,
-        this.height,
-        this.collimator
-      );
+      this.winches = [
+        this.createWinchRig({
+          id: "winch-1",
+          label: "W1",
+          initialProgress: 0.08,
+          initialAimAngle: -Math.PI / 4,
+          anchorSide: "right",
+          coatColor: "#2b5876",
+          scarfColor: "#f28f3b",
+          visorColor: "#76ecff"
+        }),
+        this.createWinchRig({
+          id: "winch-2",
+          label: "W2",
+          initialProgress: 0.66,
+          initialAimAngle: -Math.PI * 0.28,
+          anchorSide: "left",
+          coatColor: "#3b4b7a",
+          scarfColor: "#5be4ff",
+          visorColor: "#ffd86b"
+        })
+      ];
+      this.activeWinchIndex = 0;
+      this.syncActiveWinchAliases();
+
       this.level = 1;
       this.targets = this.buildTargetsForLevel(this.level);
       this.targetAperture = this.targets[0];
@@ -3684,6 +3784,7 @@
       this.hudRestartBtn = null;
       this.hudDualBtn = null;
       this.hudSplitBtn = null;
+      this.hudWinchBtn = null;
       this.pathwayStatsEl = null;
       this.completionUi = null;
 
@@ -3730,6 +3831,7 @@
         this.hudRestartBtn = document.getElementById("hudRestartBtn");
         this.hudDualBtn = document.getElementById("hudDualBtn");
         this.hudSplitBtn = document.getElementById("hudSplitBtn");
+        this.hudWinchBtn = document.getElementById("hudWinchBtn");
         this.completionUi = {
           modalEl: document.getElementById("completionModal"),
           badgeEl: document.getElementById("completionBadge"),
@@ -3756,7 +3858,48 @@
       this.handleNextLevelClick = this.handleNextLevelClick.bind(this);
       this.handleDualToggleClick = this.handleDualToggleClick.bind(this);
       this.handleSplitToggleClick = this.handleSplitToggleClick.bind(this);
+      this.handleWinchSwitchClick = this.handleWinchSwitchClick.bind(this);
       this.frame = this.frame.bind(this);
+    }
+
+    createWinchRig(options) {
+      const playerWinch = new PlayerWinch(this.cloudDock, options);
+      const cable = new CableSystem(
+        this.cloudDock,
+        playerWinch,
+        options.anchorSide || "right"
+      );
+      const collimator = new CollimatorSystem();
+      const particleBeam = new ParticleBeam(
+        playerWinch,
+        this.width,
+        this.height,
+        collimator
+      );
+      return {
+        id: playerWinch.id,
+        label: playerWinch.label,
+        playerWinch,
+        cable,
+        collimator,
+        particleBeam
+      };
+    }
+
+    syncActiveWinchAliases() {
+      const active = this.winches[this.activeWinchIndex] || this.winches[0];
+      this.playerWinch = active.playerWinch;
+      this.cable = active.cable;
+      this.collimator = active.collimator;
+      this.particleBeam = active.particleBeam;
+    }
+
+    setActiveWinch(index) {
+      const nextIndex = Math.max(0, Math.min(this.winches.length - 1, index));
+      this.activeWinchIndex = nextIndex;
+      this.syncActiveWinchAliases();
+      this.updateHudForLevel();
+      this.updateStatusText();
     }
 
     buildTargetsForLevel(level) {
@@ -3809,6 +3952,9 @@
       if (this.hudSplitBtn) {
         this.hudSplitBtn.addEventListener("click", this.handleSplitToggleClick);
       }
+      if (this.hudWinchBtn) {
+        this.hudWinchBtn.addEventListener("click", this.handleWinchSwitchClick);
+      }
       if (this.completionUi && this.completionUi.restartBtn) {
         this.completionUi.restartBtn.addEventListener("click", this.restartLevel);
       }
@@ -3819,6 +3965,10 @@
         );
       }
       requestAnimationFrame(this.frame);
+    }
+
+    handleWinchSwitchClick() {
+      this.setActiveWinch((this.activeWinchIndex + 1) % this.winches.length);
     }
 
     handleSplitToggleClick() {
@@ -3854,8 +4004,11 @@
       if (this.hudSubtitleEl) {
         this.hudSubtitleEl.textContent =
           this.level >= 2
-            ? "Phase 14 · Dual Targets, Fog & Cable Tension"
-            : "Phase 14 · Cable Tension, Snap & Reset System";
+            ? "Phase 15 · Multiple Winches, Dual Targets & Fog"
+            : "Phase 15 · Multiple Winches & Independent Controls";
+      }
+      if (this.hudWinchBtn) {
+        this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
       }
       if (this.hudDualBtn) {
         this.hudDualBtn.textContent =
@@ -3865,6 +4018,9 @@
         this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
           ? "Single Beam"
           : "Split Beam";
+      }
+      if (this.hudWinchBtn) {
+        this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
       }
     }
 
@@ -3919,11 +4075,14 @@
       this.input.consumeNextLevel();
       this.input.consumeRestart();
 
-      this.playerWinch.reset();
-      this.cable.reset();
-      this.collimator.setFocus(COLLIMATOR_CONFIG.defaultFocus);
       this.fog.reset();
-      this.particleBeam.reset(this.level >= 2);
+      for (const rig of this.winches) {
+        rig.playerWinch.reset();
+        rig.cable.reset();
+        rig.collimator.setFocus(COLLIMATOR_CONFIG.defaultFocus);
+        rig.particleBeam.reset(this.level >= 2);
+      }
+      this.setActiveWinch(0);
       for (const target of this.targets) {
         target.reset();
       }
@@ -3942,6 +4101,9 @@
         this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
           ? "Single Beam"
           : "Split Beam";
+      }
+      if (this.hudWinchBtn) {
+        this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
       }
 
       if (this.visibilityUi) {
@@ -4116,9 +4278,11 @@
       this.skyWhale.resize(this.width, this.height);
       this.cloudDock.resize(this.width, this.height);
       this.fog.resize(this.width, this.height);
-      this.playerWinch.syncPositionToDock();
-      this.cable.resetToEndpoints();
-      this.particleBeam.resize(this.width, this.height);
+      for (const rig of this.winches) {
+        rig.playerWinch.syncPositionToDock();
+        rig.cable.resetToEndpoints();
+        rig.particleBeam.resize(this.width, this.height);
+      }
       this.updateStatusText();
     }
 
@@ -4202,6 +4366,9 @@
           ? "Single Beam"
           : "Split Beam";
       }
+      if (this.hudWinchBtn) {
+        this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
+      }
 
       if (this.visibilityUi) {
         const visInfo = this.fog.getOverallVisibility(
@@ -4274,13 +4441,19 @@
       }
     }
 
+    getBeamEntries() {
+      return this.winches.map((rig) => ({
+        winchId: rig.id,
+        beam: rig.particleBeam,
+        origin: rig.playerWinch.getCableOrigin()
+      }));
+    }
+
     update(dt) {
       this.sky.update(dt);
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
       this.fog.update(dt);
-
-      const origin = this.playerWinch.getCableOrigin();
 
       if (this.levelCompleted) {
         if (this.input.consumeRestart()) {
@@ -4295,31 +4468,59 @@
           }
           return;
         }
-        this.cable.update(dt, this.input);
-        this.particleBeam.update(dt, this.input, this.targets);
+        for (let i = 0; i < this.winches.length; i++) {
+          const rig = this.winches[i];
+          const rigInput = i === this.activeWinchIndex ? this.input : IDLE_INPUT;
+          rig.cable.update(dt, rigInput);
+          rig.particleBeam.update(dt, rigInput, this.targets);
+        }
+        const entries = this.getBeamEntries();
         for (const target of this.targets) {
-          target.update(dt, this.particleBeam, origin);
+          target.update(dt, entries);
         }
         this.updateStatusText();
         return;
       }
 
       this.levelElapsed += dt;
-      const allowWinchAim = !(
-        this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2
-      );
-      this.playerWinch.update(dt, this.input, allowWinchAim);
-      const pulseFired = this.input.pulseQueued;
-      this.cable.update(dt, this.input);
-      this.collimator.update(dt, this.input);
-      if (pulseFired) {
-        this.particleBeam.triggerSurge();
+      if (this.input.consumeWinchSwitch()) {
+        this.setActiveWinch((this.activeWinchIndex + 1) % this.winches.length);
       }
-      this.particleBeam.update(dt, this.input, this.targets);
 
-      const updatedOrigin = this.playerWinch.getCableOrigin();
+      const pulseFired = this.input.pulseQueued;
+      const directWinch2 = {
+        moveAxis:
+          (this.input.isWinch2RightPressed() ? 1 : 0) -
+          (this.input.isWinch2LeftPressed() ? 1 : 0),
+        rotateAxis:
+          (this.input.isWinch2CWPressed() ? 1 : 0) -
+          (this.input.isWinch2CCWPressed() ? 1 : 0)
+      };
+
+      for (let i = 0; i < this.winches.length; i++) {
+        const rig = this.winches[i];
+        const isActive = i === this.activeWinchIndex;
+        const rigInput = isActive ? this.input : IDLE_INPUT;
+        const allowWinchAim = isActive
+          ? !(
+              rig.particleBeam.splitEnabled &&
+              rig.particleBeam.activePathway === 2
+            )
+          : true;
+        const directControls = !isActive && i === 1 ? directWinch2 : null;
+
+        rig.playerWinch.update(dt, rigInput, allowWinchAim, directControls);
+        rig.cable.update(dt, rigInput);
+        rig.collimator.update(dt, rigInput);
+        if (isActive && pulseFired) {
+          rig.particleBeam.triggerSurge();
+        }
+        rig.particleBeam.update(dt, rigInput, this.targets);
+      }
+
+      const beamEntries = this.getBeamEntries();
       for (const target of this.targets) {
-        target.update(dt, this.particleBeam, updatedOrigin);
+        target.update(dt, beamEntries);
       }
 
       const allLocked =
@@ -4341,15 +4542,26 @@
       this.sky.drawBackdrop(this.ctx);
       this.skyWhale.draw(this.ctx);
       this.cloudDock.draw(this.ctx);
-      this.cable.draw(this.ctx);
+      for (const rig of this.winches) {
+        rig.cable.draw(this.ctx);
+      }
       const origin = this.playerWinch.getCableOrigin();
       for (const target of this.targets) {
         const vis = this.fog.getTargetVisibility(target.getPosition(), origin);
         target.draw(this.ctx, vis.visibility);
       }
       this.fog.draw(this.ctx);
-      this.particleBeam.draw(this.ctx);
-      this.playerWinch.draw(this.ctx, this.collimator);
+      for (const rig of this.winches) {
+        rig.particleBeam.draw(this.ctx);
+      }
+      for (let i = 0; i < this.winches.length; i++) {
+        const rig = this.winches[i];
+        rig.playerWinch.draw(
+          this.ctx,
+          rig.collimator,
+          i === this.activeWinchIndex
+        );
+      }
       this.sky.drawForegroundClouds(this.ctx);
     }
 

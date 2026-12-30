@@ -197,6 +197,11 @@ body {
   border-color: rgba(124, 212, 255, 0.6);
 }
 
+.hud-btn-accent {
+  border-color: rgba(111, 255, 224, 0.45);
+  color: #8efce0;
+}
+
 .collimator-panel {
   min-width: 220px;
   background: rgba(9, 24, 44, 0.58);
