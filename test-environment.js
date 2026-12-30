@@ -7,11 +7,13 @@ const {
   SKY_CONFIG,
   WINCH_CONFIG,
   CABLE_CONFIG,
+  BEAM_CONFIG,
   SkyBackground,
   SkyWhale,
   CloudDockEnvironment,
   PlayerWinch,
   CableSystem,
+  ParticleBeam,
   InputController,
   Game
 } = require("./game.js");
@@ -44,6 +46,7 @@ function createMockContext() {
     lineCap: "butt",
     lineJoin: "miter",
     lineDashOffset: 0,
+    globalCompositeOperation: "source-over",
     font: "",
     textAlign: "left",
     save() {},
@@ -98,9 +101,10 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 4/, "HTML HUD should reflect Phase 4");
+  assert.match(html, /Phase 5/, "HTML HUD should reflect Phase 5");
   assert.match(html, /controls-hint/, "HTML should include keyboard & mouse controls hint");
-  assert.match(html, /Reel In/, "HTML should describe cable reel control");
+  assert.match(html, /Aim Beam/, "HTML should describe beam direction control");
+  assert.match(html, /Toggle Beam/, "HTML should describe beam toggle control");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
   assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
 }
@@ -340,6 +344,73 @@ function testCableSystemAndControls() {
   assert.ok(cable.pulses[0].progress > pulseStart, "Pulse should travel along cable");
 }
 
+function testParticleBeamAndControls() {
+  const dock = new CloudDockEnvironment(1280, 720);
+  const player = new PlayerWinch(dock);
+  const beam = new ParticleBeam(player, 1280, 720);
+  const input = new InputController();
+
+  assert.equal(beam.enabled, true, "Particle beam should start enabled");
+  assert.ok(beam.particles.length > 0, "Beam should seed initial glowing particles");
+  assert.equal(beam.angle, player.aimAngle);
+
+  // Changing winch direction via keyboard updates beam angle
+  const initialAngle = beam.angle;
+  input.onKeyDown("KeyW");
+  for (let i = 0; i < 20; i++) {
+    player.update(1 / 60, input);
+    beam.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyW");
+  assert.ok(beam.angle < initialAngle, "KeyW should rotate beam direction upward/CCW");
+
+  // Changing direction via mouse aim updates beam angle
+  const pivot = player.getWinchPivot();
+  player.aimAt(pivot.x - 180, pivot.y - 100);
+  beam.update(1 / 60, input);
+  assert.equal(beam.angle, player.aimAngle, "Mouse aim should steer beam direction");
+
+  // Trimming beam independently via KeyZ / KeyC and resetting via KeyX
+  const beforeTrim = beam.angle;
+  input.onKeyDown("KeyC");
+  for (let i = 0; i < 15; i++) {
+    beam.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyC");
+  assert.ok(beam.angle > beforeTrim, "KeyC should trim beam angle CW");
+  assert.ok(beam.deflectionOffset <= BEAM_CONFIG.maxDeflection);
+
+  input.onKeyDown("KeyX", false);
+  beam.update(1 / 60, input);
+  assert.equal(beam.deflectionOffset, 0, "KeyX should reset beam trim offset");
+
+  // Simple beam animations: particles advance & nozzle rings spawn over time
+  const firstParticle = beam.particles[0];
+  const prevPx = firstParticle.x;
+  const prevPy = firstParticle.y;
+  for (let i = 0; i < 25; i++) {
+    beam.update(1 / 60, input);
+  }
+  assert.ok(
+    beam.nozzleRings.length > 0,
+    "Beam animation should spawn expanding collimator nozzle rings"
+  );
+  if (beam.particles.includes(firstParticle)) {
+    assert.ok(
+      Math.hypot(firstParticle.x - prevPx, firstParticle.y - prevPy) > 5,
+      "Beam particles should stream outward"
+    );
+  }
+
+  // Toggle beam off and back on with KeyB
+  input.onKeyDown("KeyB", false);
+  beam.update(1 / 60, input);
+  assert.equal(beam.enabled, false, "KeyB should toggle beam off");
+  input.onKeyDown("KeyB", false);
+  beam.update(1 / 60, input);
+  assert.equal(beam.enabled, true, "KeyB should toggle beam back on");
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -358,7 +429,7 @@ function testFullGameRenderLoop() {
 
   assert.equal(mockCanvas.width, 2560);
   assert.equal(mockCanvas.height, 1440);
-  assert.match(statusEl.textContent, /Winch 45° · Cable \d+m \(\d+% Tension\)/);
+  assert.match(statusEl.textContent, /Beam 45° · Cable \d+m \(\d+%\)/);
 
   for (let i = 0; i < 120; i++) {
     game.update(1 / 60);
@@ -366,7 +437,7 @@ function testFullGameRenderLoop() {
   }
 
   assert.ok(ctx.counts.fillRect > 0, "Sky gradient & planks should render");
-  assert.ok(ctx.counts.arc > 0, "Sun, clouds, and lanterns should render");
+  assert.ok(ctx.counts.arc > 0, "Sun, clouds, and beam particles should render");
   assert.ok(ctx.counts.bezierCurveTo > 0, "Sky-whale body curves should render");
   assert.ok(ctx.counts.quadraticCurveTo > 0, "Sky bridges, cable & fins should render");
   assert.ok(ctx.counts.fillText > 0, "Dock, anchor & angle labels should render");
@@ -381,8 +452,9 @@ function run() {
   testCloudDockAndBridges();
   testPlayerAndWinchControls();
   testCableSystemAndControls();
+  testParticleBeamAndControls();
   testFullGameRenderLoop();
-  console.log("All Phase 4 cable system tests passed (7/7 suites).");
+  console.log("All Phase 5 particle beam tests passed (8/8 suites).");
 }
 
 run();

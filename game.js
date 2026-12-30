@@ -1507,14 +1507,308 @@
     }
   }
 
+  const BEAM_CONFIG = {
+    maxDeflection: 0.6,
+    deflectionSpeed: 1.4,
+    spawnInterval: 0.022,
+    maxParticles: 95,
+    ringInterval: 0.28,
+    minParticleSpeed: 380,
+    maxParticleSpeed: 620
+  };
+
+  /**
+   * Emits and animates a glowing collimator particle beam whose direction
+   * follows the winch orientation and player deflection controls.
+   */
+  class ParticleBeam {
+    constructor(playerWinch, width, height) {
+      this.playerWinch = playerWinch;
+      this.width = width;
+      this.height = height;
+      this.enabled = true;
+      this.deflectionOffset = 0;
+      this.angle = playerWinch.aimAngle;
+      this.elapsed = 0;
+      this.spawnTimer = 0;
+      this.ringTimer = 0;
+      this.surge = 0;
+      this.particles = [];
+      this.nozzleRings = [];
+      this.seedInitialParticles();
+    }
+
+    resize(width, height) {
+      this.width = width;
+      this.height = height;
+    }
+
+    getBeamLength() {
+      return Math.max(420, Math.hypot(this.width, this.height) * 0.72);
+    }
+
+    getBeamDegrees() {
+      return Math.round((-this.angle * 180) / Math.PI);
+    }
+
+    setDeflection(offset) {
+      this.deflectionOffset = Math.max(
+        -BEAM_CONFIG.maxDeflection,
+        Math.min(BEAM_CONFIG.maxDeflection, offset)
+      );
+      this.syncAngle();
+    }
+
+    syncAngle() {
+      this.angle = Math.max(
+        -Math.PI + 0.04,
+        Math.min(-0.04, this.playerWinch.aimAngle + this.deflectionOffset)
+      );
+    }
+
+    seedInitialParticles() {
+      this.syncAngle();
+      const origin = this.playerWinch.getCableOrigin();
+      const beamLen = this.getBeamLength();
+      const cos = Math.cos(this.angle);
+      const sin = Math.sin(this.angle);
+      const perpX = -sin;
+      const perpY = cos;
+
+      for (let i = 0; i < 24; i++) {
+        const dist = (i / 24) * beamLen * 0.85;
+        const spread = (Math.random() - 0.5) * 10;
+        const maxLife = 0.8 + Math.random() * 0.45;
+        const speed =
+          BEAM_CONFIG.minParticleSpeed +
+          Math.random() *
+            (BEAM_CONFIG.maxParticleSpeed - BEAM_CONFIG.minParticleSpeed);
+        this.particles.push({
+          x: origin.x + cos * dist + perpX * spread,
+          y: origin.y + sin * dist + perpY * spread,
+          vx: cos * speed + perpX * ((Math.random() - 0.5) * 18),
+          vy: sin * speed + perpY * ((Math.random() - 0.5) * 18),
+          radius: 1.8 + Math.random() * 2.8,
+          life: (dist / beamLen) * maxLife,
+          maxLife,
+          hueShift: Math.random()
+        });
+      }
+    }
+
+    spawnParticle(origin) {
+      if (this.particles.length >= BEAM_CONFIG.maxParticles) return;
+      const cos = Math.cos(this.angle);
+      const sin = Math.sin(this.angle);
+      const perpX = -sin;
+      const perpY = cos;
+      const speed =
+        BEAM_CONFIG.minParticleSpeed +
+        Math.random() *
+          (BEAM_CONFIG.maxParticleSpeed - BEAM_CONFIG.minParticleSpeed);
+      const lateralJitter = (Math.random() - 0.5) * 24;
+      const offsetLateral = (Math.random() - 0.5) * 6;
+
+      this.particles.push({
+        x: origin.x + perpX * offsetLateral,
+        y: origin.y + perpY * offsetLateral,
+        vx: cos * speed + perpX * lateralJitter,
+        vy: sin * speed + perpY * lateralJitter,
+        radius: 2 + Math.random() * 2.8,
+        life: 0,
+        maxLife: 0.75 + Math.random() * 0.45,
+        hueShift: Math.random()
+      });
+    }
+
+    triggerSurge() {
+      this.surge = 1;
+    }
+
+    update(dt, input) {
+      this.elapsed += dt;
+      this.surge = Math.max(0, this.surge - dt * 1.4);
+
+      if (input.consumeBeamToggle()) {
+        this.enabled = !this.enabled;
+      }
+      if (input.consumeBeamReset()) {
+        this.setDeflection(0);
+      }
+
+      const trimAxis =
+        (input.isBeamTrimCWPressed() ? 1 : 0) -
+        (input.isBeamTrimCCWPressed() ? 1 : 0);
+      if (trimAxis !== 0) {
+        this.setDeflection(
+          this.deflectionOffset + trimAxis * BEAM_CONFIG.deflectionSpeed * dt
+        );
+      } else {
+        this.syncAngle();
+      }
+
+      if (this.enabled) {
+        const origin = this.playerWinch.getCableOrigin();
+        this.spawnTimer += dt;
+        while (this.spawnTimer >= BEAM_CONFIG.spawnInterval) {
+          this.spawnTimer -= BEAM_CONFIG.spawnInterval;
+          this.spawnParticle(origin);
+        }
+
+        this.ringTimer += dt;
+        if (this.ringTimer >= BEAM_CONFIG.ringInterval) {
+          this.ringTimer = 0;
+          this.nozzleRings.push({
+            dist: 6,
+            speed: 220,
+            life: 0,
+            maxLife: 0.48
+          });
+        }
+      }
+
+      this.particles = this.particles.filter((p) => {
+        p.life += dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        return p.life < p.maxLife;
+      });
+
+      this.nozzleRings = this.nozzleRings.filter((ring) => {
+        ring.life += dt;
+        ring.dist += ring.speed * dt;
+        return ring.life < ring.maxLife;
+      });
+    }
+
+    draw(ctx) {
+      const origin = this.playerWinch.getCableOrigin();
+      const beamLen = this.getBeamLength();
+      const cos = Math.cos(this.angle);
+      const sin = Math.sin(this.angle);
+      const endX = origin.x + cos * beamLen;
+      const endY = origin.y + sin * beamLen;
+
+      ctx.save();
+
+      if (this.enabled) {
+        ctx.globalCompositeOperation = "lighter";
+
+        const pulse = 1 + Math.sin(this.elapsed * 5.2) * 0.14 + this.surge * 0.35;
+        const beamGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+        beamGrad.addColorStop(0, "rgba(180, 255, 252, 0.95)");
+        beamGrad.addColorStop(0.28, "rgba(88, 232, 255, 0.72)");
+        beamGrad.addColorStop(0.7, "rgba(56, 186, 255, 0.34)");
+        beamGrad.addColorStop(1, "rgba(56, 186, 255, 0)");
+
+        // Outer wide atmospheric beam glow
+        ctx.lineCap = "round";
+        ctx.strokeStyle = beamGrad;
+        ctx.lineWidth = 24 * pulse;
+        ctx.beginPath();
+        ctx.moveTo(origin.x, origin.y);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        // Mid plasma sheath
+        ctx.strokeStyle = beamGrad;
+        ctx.lineWidth = 10 * pulse;
+        ctx.beginPath();
+        ctx.moveTo(origin.x, origin.y);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        // Animated traveling energy wave bands along the beam
+        ctx.strokeStyle = "rgba(218, 255, 255, 0.55)";
+        ctx.lineWidth = 4.5 * pulse;
+        ctx.setLineDash([18, 26]);
+        ctx.lineDashOffset = -this.elapsed * 260;
+        ctx.beginPath();
+        ctx.moveTo(origin.x, origin.y);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Crisp luminous inner beam core
+        const coreGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+        coreGrad.addColorStop(0, "rgba(255, 255, 255, 0.98)");
+        coreGrad.addColorStop(0.45, "rgba(185, 252, 255, 0.75)");
+        coreGrad.addColorStop(1, "rgba(120, 235, 255, 0)");
+        ctx.strokeStyle = coreGrad;
+        ctx.lineWidth = 3 * (1 + this.surge * 0.25);
+        ctx.beginPath();
+        ctx.moveTo(origin.x, origin.y);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        // Emitter nozzle flare
+        const flareRadius = 24 * pulse;
+        const flare = ctx.createRadialGradient(
+          origin.x,
+          origin.y,
+          2,
+          origin.x,
+          origin.y,
+          flareRadius
+        );
+        flare.addColorStop(0, "rgba(255, 255, 255, 0.98)");
+        flare.addColorStop(0.35, "rgba(120, 245, 255, 0.72)");
+        flare.addColorStop(1, "rgba(80, 210, 255, 0)");
+        ctx.fillStyle = flare;
+        ctx.beginPath();
+        ctx.arc(origin.x, origin.y, flareRadius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Expanding collimator pulse rings near the nozzle
+        for (const ring of this.nozzleRings) {
+          const alpha = (1 - ring.life / ring.maxLife) * 0.65;
+          const rx = origin.x + cos * ring.dist;
+          const ry = origin.y + sin * ring.dist;
+          const radius = 5 + (ring.life / ring.maxLife) * 10;
+
+          ctx.save();
+          ctx.translate(rx, ry);
+          ctx.rotate(this.angle);
+          ctx.strokeStyle = `rgba(170, 252, 255, ${alpha.toFixed(3)})`;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 3.5, radius, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Glowing particles streaming along the beam
+      for (const p of this.particles) {
+        const progress = p.life / p.maxLife;
+        const alpha = (1 - progress) * 0.9;
+        const r = p.radius * (1 - progress * 0.45);
+        const halo = ctx.createRadialGradient(p.x, p.y, 0.4, p.x, p.y, r * 3.2);
+        const tint = p.hueShift > 0.45 ? "140, 252, 255" : "130, 255, 224";
+        halo.addColorStop(0, `rgba(255, 255, 255, ${alpha.toFixed(3)})`);
+        halo.addColorStop(0.4, `rgba(${tint}, ${(alpha * 0.72).toFixed(3)})`);
+        halo.addColorStop(1, `rgba(${tint}, 0)`);
+
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r * 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+
   /**
    * Tracks keyboard and mouse input state for player movement, winch aiming,
-   * and cable controls.
+   * cable controls, and particle beam direction.
    */
   class InputController {
     constructor() {
       this.keys = new Set();
       this.pulseQueued = false;
+      this.beamToggleQueued = false;
+      this.beamResetQueued = false;
       this.pointer = {
         x: 0,
         y: 0,
@@ -1529,6 +1823,12 @@
       if (code === "Space" && !repeat) {
         this.pulseQueued = true;
       }
+      if (code === "KeyB" && !repeat) {
+        this.beamToggleQueued = true;
+      }
+      if (code === "KeyX" && !repeat) {
+        this.beamResetQueued = true;
+      }
     }
 
     onKeyUp(code) {
@@ -1538,6 +1838,18 @@
     consumePulse() {
       if (!this.pulseQueued) return false;
       this.pulseQueued = false;
+      return true;
+    }
+
+    consumeBeamToggle() {
+      if (!this.beamToggleQueued) return false;
+      this.beamToggleQueued = false;
+      return true;
+    }
+
+    consumeBeamReset() {
+      if (!this.beamResetQueued) return false;
+      this.beamResetQueued = false;
       return true;
     }
 
@@ -1583,6 +1895,14 @@
       );
     }
 
+    isBeamTrimCCWPressed() {
+      return this.keys.has("KeyZ");
+    }
+
+    isBeamTrimCWPressed() {
+      return this.keys.has("KeyC");
+    }
+
     isReelInPressed() {
       return (
         this.keys.has("KeyR") ||
@@ -1613,6 +1933,11 @@
       this.cloudDock = new CloudDockEnvironment(this.width, this.height);
       this.playerWinch = new PlayerWinch(this.cloudDock);
       this.cable = new CableSystem(this.cloudDock, this.playerWinch);
+      this.particleBeam = new ParticleBeam(
+        this.playerWinch,
+        this.width,
+        this.height
+      );
       this.input = new InputController();
       this.lastTimestamp = 0;
 
@@ -1707,15 +2032,17 @@
       this.cloudDock.resize(this.width, this.height);
       this.playerWinch.syncPositionToDock();
       this.cable.resetToEndpoints();
+      this.particleBeam.resize(this.width, this.height);
       this.updateStatusText();
     }
 
     updateStatusText() {
       if (!this.statusEl) return;
-      const angleDeg = this.playerWinch.getAimDegrees();
+      const beamDeg = this.particleBeam.getBeamDegrees();
+      const beamState = this.particleBeam.enabled ? `${beamDeg}°` : "OFF";
       const tensionPct = this.cable.getTensionPercent();
       const cableMeters = Math.round(this.cable.getCableLength() / 12);
-      this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Winch ${angleDeg}° · Cable ${cableMeters}m (${tensionPct}% Tension)`;
+      this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Beam ${beamState} · Cable ${cableMeters}m (${tensionPct}%)`;
     }
 
     update(dt) {
@@ -1723,7 +2050,12 @@
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
       this.playerWinch.update(dt, this.input);
+      const pulseFired = this.input.pulseQueued;
       this.cable.update(dt, this.input);
+      if (pulseFired) {
+        this.particleBeam.triggerSurge();
+      }
+      this.particleBeam.update(dt, this.input);
       this.updateStatusText();
     }
 
@@ -1733,6 +2065,7 @@
       this.skyWhale.draw(this.ctx);
       this.cloudDock.draw(this.ctx);
       this.cable.draw(this.ctx);
+      this.particleBeam.draw(this.ctx);
       this.playerWinch.draw(this.ctx);
       this.sky.drawForegroundClouds(this.ctx);
     }
@@ -1763,11 +2096,13 @@
       SKY_CONFIG,
       WINCH_CONFIG,
       CABLE_CONFIG,
+      BEAM_CONFIG,
       SkyBackground,
       SkyWhale,
       CloudDockEnvironment,
       PlayerWinch,
       CableSystem,
+      ParticleBeam,
       InputController,
       Game
     };
