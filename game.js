@@ -856,8 +856,8 @@
   const WINCH_CONFIG = {
     moveSpeed: 260,
     rotateSpeed: 1.85,
-    minAimAngle: -Math.PI + 0.08,
-    maxAimAngle: -0.08,
+    minAimAngle: -Math.PI + 0.04,
+    maxAimAngle: -0.04,
     wheelRadius: 6,
     pivotOffsetY: 25
   };
@@ -1974,6 +1974,273 @@
     }
   }
 
+  const TARGET_CONFIG = {
+    pylonHeight: 108,
+    apertureRadius: 24,
+    alignTolerancePx: 18,
+    requiredFocus: 0.65,
+    lockChargeRate: 5.5,
+    lockDecayRate: 3.5
+  };
+
+  /**
+   * Optical target aperture mounted on Dock C that evaluates whether the
+   * player's particle beam is aimed accurately and collimated narrowly enough.
+   */
+  class TargetAperture {
+    constructor(dock) {
+      this.dock = dock;
+      this.elapsed = 0;
+      this.lockProgress = 0;
+      this.isLocked = false;
+      this.lastEvaluation = {
+        status: "ALIGN_AIM",
+        isAligned: false,
+        isCrossing: false,
+        proj: 0,
+        perpDist: Infinity,
+        beamHalfWidth: 0
+      };
+    }
+
+    getPosition() {
+      const receiver = this.dock.platforms[this.dock.platforms.length - 1];
+      if (!receiver) {
+        return {
+          x: this.dock.width * 0.8,
+          y: this.dock.height * 0.48,
+          baseY: this.dock.height * 0.64
+        };
+      }
+      return {
+        x: receiver.cx - 12,
+        y: receiver.y - TARGET_CONFIG.pylonHeight,
+        baseY: receiver.y
+      };
+    }
+
+    evaluateAlignment(beam, origin) {
+      const target = this.getPosition();
+      const dx = target.x - origin.x;
+      const dy = target.y - origin.y;
+      const cos = Math.cos(beam.angle);
+      const sin = Math.sin(beam.angle);
+      const proj = dx * cos + dy * sin;
+      const perpDist = Math.abs(dx * -sin + dy * cos);
+      const beamLen = beam.getBeamLength();
+      const beamHalfWidth =
+        beam.collimator.getStartHalfWidth() +
+        Math.tan(beam.collimator.getSpreadAngle()) * Math.max(0, proj);
+
+      if (!beam.enabled) {
+        return {
+          status: "BEAM_OFF",
+          isAligned: false,
+          isCrossing: false,
+          proj,
+          perpDist,
+          beamHalfWidth
+        };
+      }
+
+      const withinAngle = perpDist <= TARGET_CONFIG.alignTolerancePx;
+      const isCrossing =
+        proj > 0 &&
+        proj <= beamLen &&
+        perpDist <= TARGET_CONFIG.apertureRadius + beamHalfWidth * 0.65;
+
+      if (proj <= 0 || !isCrossing && !withinAngle) {
+        return {
+          status: "ALIGN_AIM",
+          isAligned: false,
+          isCrossing: false,
+          proj,
+          perpDist,
+          beamHalfWidth
+        };
+      }
+
+      if (proj > beamLen) {
+        return {
+          status:
+            beam.collimator.focus < TARGET_CONFIG.requiredFocus
+              ? "NEEDS_COLLIMATION"
+              : "OUT_OF_RANGE",
+          isAligned: false,
+          isCrossing: false,
+          proj,
+          perpDist,
+          beamHalfWidth
+        };
+      }
+
+      if (beam.collimator.focus < TARGET_CONFIG.requiredFocus) {
+        return {
+          status: "NEEDS_COLLIMATION",
+          isAligned: false,
+          isCrossing: true,
+          proj,
+          perpDist,
+          beamHalfWidth
+        };
+      }
+
+      if (!withinAngle) {
+        return {
+          status: "ALIGN_AIM",
+          isAligned: false,
+          isCrossing,
+          proj,
+          perpDist,
+          beamHalfWidth
+        };
+      }
+
+      return {
+        status: "ALIGNED",
+        isAligned: true,
+        isCrossing: true,
+        proj,
+        perpDist,
+        beamHalfWidth
+      };
+    }
+
+    update(dt, beam, origin) {
+      this.elapsed += dt;
+      this.lastEvaluation = this.evaluateAlignment(beam, origin);
+
+      if (this.lastEvaluation.isAligned) {
+        this.lockProgress = Math.min(
+          1,
+          this.lockProgress + TARGET_CONFIG.lockChargeRate * dt
+        );
+      } else {
+        this.lockProgress = Math.max(
+          0,
+          this.lockProgress - TARGET_CONFIG.lockDecayRate * dt
+        );
+      }
+
+      this.isLocked = this.lockProgress >= 1;
+    }
+
+    draw(ctx) {
+      const pos = this.getPosition();
+      const radius = TARGET_CONFIG.apertureRadius;
+      const evalState = this.lastEvaluation;
+      const pulse = 1 + Math.sin(this.elapsed * 4.2) * 0.08;
+
+      ctx.save();
+
+      // Receiver pylon base & mast mounted on Dock C
+      ctx.fillStyle = "#263f59";
+      ctx.fillRect(pos.x - 14, pos.baseY - 12, 28, 12);
+      ctx.fillStyle = "#345373";
+      ctx.fillRect(pos.x - 5, pos.y + radius, 10, pos.baseY - (pos.y + radius) - 10);
+
+      // Brass support struts
+      ctx.strokeStyle = "#d49b56";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pos.x - 10, pos.baseY - 12);
+      ctx.lineTo(pos.x - 4, pos.baseY - 34);
+      ctx.moveTo(pos.x + 10, pos.baseY - 12);
+      ctx.lineTo(pos.x + 4, pos.baseY - 34);
+      ctx.stroke();
+
+      // Outer resonance glow depending on alignment state
+      const glowRadius = this.isLocked ? 44 * pulse : evalState.isCrossing ? 34 : 28;
+      const haloGrad = ctx.createRadialGradient(
+        pos.x,
+        pos.y,
+        4,
+        pos.x,
+        pos.y,
+        glowRadius
+      );
+      if (this.isLocked) {
+        haloGrad.addColorStop(0, "rgba(155, 255, 224, 0.95)");
+        haloGrad.addColorStop(0.45, "rgba(78, 240, 168, 0.45)");
+        haloGrad.addColorStop(1, "rgba(78, 240, 168, 0)");
+      } else if (evalState.status === "NEEDS_COLLIMATION") {
+        haloGrad.addColorStop(0, "rgba(255, 216, 107, 0.85)");
+        haloGrad.addColorStop(0.5, "rgba(255, 194, 72, 0.28)");
+        haloGrad.addColorStop(1, "rgba(255, 194, 72, 0)");
+      } else {
+        haloGrad.addColorStop(0, "rgba(122, 224, 255, 0.55)");
+        haloGrad.addColorStop(1, "rgba(122, 224, 255, 0)");
+      }
+
+      ctx.fillStyle = haloGrad;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Dark optical chamber inside the aperture ring
+      ctx.fillStyle = "rgba(11, 26, 44, 0.88)";
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, radius - 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Brass aperture casing
+      ctx.strokeStyle = this.isLocked ? "#6fffe0" : "#e0a960";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Alignment crosshairs inside target aperture
+      ctx.strokeStyle = this.isLocked
+        ? "rgba(164, 255, 232, 0.9)"
+        : "rgba(165, 226, 255, 0.45)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(pos.x - radius + 7, pos.y);
+      ctx.lineTo(pos.x + radius - 7, pos.y);
+      ctx.moveTo(pos.x, pos.y - radius + 7);
+      ctx.lineTo(pos.x, pos.y + radius - 7);
+      ctx.stroke();
+
+      // Center optical receptor core
+      ctx.fillStyle = this.isLocked
+        ? "#ffffff"
+        : evalState.status === "NEEDS_COLLIMATION"
+          ? "#ffd86b"
+          : "#76d8ff";
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, this.isLocked ? 6.5 : 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Lock charge progress arc around the aperture ring
+      if (this.lockProgress > 0) {
+        ctx.strokeStyle = "#6fffe0";
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(
+          pos.x,
+          pos.y,
+          radius + 6,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * this.lockProgress
+        );
+        ctx.stroke();
+      }
+
+      // Label above target aperture
+      ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = this.isLocked ? "#9affdf" : "rgba(232, 246, 255, 0.9)";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        this.isLocked ? "TARGET LOCKED" : "TARGET APERTURE",
+        pos.x,
+        pos.y - radius - 14
+      );
+
+      ctx.restore();
+    }
+  }
+
   /**
    * Tracks keyboard and mouse input state for player movement, winch aiming,
    * cable controls, and particle beam direction.
@@ -2133,14 +2400,19 @@
         this.height,
         this.collimator
       );
+      this.targetAperture = new TargetAperture(this.cloudDock);
       this.input = new InputController();
       this.collimatorUi = null;
+      this.alignmentBannerEl = null;
+      this.alignmentDetailEl = null;
       if (typeof document !== "undefined") {
         this.collimatorUi = {
           modeEl: document.getElementById("collimatorMode"),
           fillEl: document.getElementById("collimatorFill"),
           statsEl: document.getElementById("collimatorStats")
         };
+        this.alignmentBannerEl = document.getElementById("alignmentBanner");
+        this.alignmentDetailEl = document.getElementById("alignmentDetail");
       }
       this.lastTimestamp = 0;
 
@@ -2240,12 +2512,19 @@
     }
 
     updateStatusText() {
+      const targetState = this.targetAperture.lastEvaluation.status;
       if (this.statusEl) {
         const beamDeg = this.particleBeam.getBeamDegrees();
         const beamState = this.particleBeam.enabled ? `${beamDeg}°` : "OFF";
         const mode = this.collimator.getModeLabel();
-        const tensionPct = this.cable.getTensionPercent();
-        this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Beam ${beamState} (${mode}) · Cable ${tensionPct}%`;
+        const targetText = this.targetAperture.isLocked
+          ? "TARGET ALIGNED"
+          : targetState === "NEEDS_COLLIMATION"
+            ? "NARROW BEAM [N/V]"
+            : targetState === "BEAM_OFF"
+              ? "BEAM OFF [B]"
+              : "ALIGN TO TARGET";
+        this.statusEl.textContent = `${targetText} · Beam ${beamState} (${mode})`;
       }
 
       if (this.collimatorUi) {
@@ -2263,6 +2542,15 @@
           this.collimatorUi.statsEl.textContent = `Spread ${spreadDeg}° · Focus ${focusPct}%`;
         }
       }
+
+      if (this.alignmentBannerEl) {
+        this.alignmentBannerEl.hidden = !this.targetAperture.isLocked;
+        if (this.targetAperture.isLocked && this.alignmentDetailEl) {
+          const focusPct = this.collimator.getFocusPercent();
+          const spreadDeg = this.collimator.getSpreadDegrees();
+          this.alignmentDetailEl.textContent = `Collimated beam (${spreadDeg}° spread · ${focusPct}% focus) coupled with Dock C Target Aperture.`;
+        }
+      }
     }
 
     update(dt) {
@@ -2277,6 +2565,11 @@
         this.particleBeam.triggerSurge();
       }
       this.particleBeam.update(dt, this.input);
+      this.targetAperture.update(
+        dt,
+        this.particleBeam,
+        this.playerWinch.getCableOrigin()
+      );
       this.updateStatusText();
     }
 
@@ -2286,6 +2579,7 @@
       this.skyWhale.draw(this.ctx);
       this.cloudDock.draw(this.ctx);
       this.cable.draw(this.ctx);
+      this.targetAperture.draw(this.ctx);
       this.particleBeam.draw(this.ctx);
       this.playerWinch.draw(this.ctx, this.collimator);
       this.sky.drawForegroundClouds(this.ctx);
@@ -2319,6 +2613,7 @@
       CABLE_CONFIG,
       COLLIMATOR_CONFIG,
       BEAM_CONFIG,
+      TARGET_CONFIG,
       SkyBackground,
       SkyWhale,
       CloudDockEnvironment,
@@ -2326,6 +2621,7 @@
       CableSystem,
       CollimatorSystem,
       ParticleBeam,
+      TargetAperture,
       InputController,
       Game
     };

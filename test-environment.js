@@ -9,6 +9,7 @@ const {
   CABLE_CONFIG,
   COLLIMATOR_CONFIG,
   BEAM_CONFIG,
+  TARGET_CONFIG,
   SkyBackground,
   SkyWhale,
   CloudDockEnvironment,
@@ -16,6 +17,7 @@ const {
   CableSystem,
   CollimatorSystem,
   ParticleBeam,
+  TargetAperture,
   InputController,
   Game
 } = require("./game.js");
@@ -103,10 +105,10 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 6/, "HTML HUD should reflect Phase 6");
-  assert.match(html, /collimator-panel/, "HTML should include collimator gauge panel");
-  assert.match(html, /Narrow/, "HTML should describe narrow beam control");
-  assert.match(css, /\.collimator-panel/, "CSS should style .collimator-panel");
+  assert.match(html, /Phase 7/, "HTML HUD should reflect Phase 7");
+  assert.match(html, /alignmentBanner/, "HTML should include target alignment success banner");
+  assert.match(html, /Target Locked! Beam Aligned Successfully/);
+  assert.match(css, /\.alignment-banner/, "CSS should style .alignment-banner");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
   assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
 }
@@ -490,6 +492,79 @@ function testCollimatorBeamAdjustment() {
   );
 }
 
+function testTargetApertureAlignment() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const bannerEl = { hidden: true };
+  const detailEl = { textContent: "" };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.alignmentBannerEl = bannerEl;
+  game.alignmentDetailEl = detailEl;
+  game.handleResize();
+
+  const targetPos = game.targetAperture.getPosition();
+  const dockC = game.cloudDock.platforms[2];
+  assert.ok(
+    Math.abs(targetPos.x - dockC.cx) < 30 && targetPos.y < dockC.y,
+    "Target aperture should sit above Dock C"
+  );
+  assert.equal(game.targetAperture.isLocked, false);
+  assert.equal(bannerEl.hidden, true);
+
+  // Aim WIDE beam directly at target -> should require collimation, not lock
+  game.playerWinch.aimAt(targetPos.x, targetPos.y);
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  assert.equal(
+    game.targetAperture.lastEvaluation.status,
+    "NEEDS_COLLIMATION",
+    "Wide beam should prompt player to narrow beam"
+  );
+  assert.equal(game.targetAperture.isLocked, false);
+  assert.equal(bannerEl.hidden, true);
+
+  // Narrow the collimator with KeyN while aimed at target -> should align & lock
+  game.input.onKeyDown("KeyN");
+  for (let i = 0; i < 90; i++) {
+    game.update(1 / 60);
+    // Keep aim locked onto target as Dock C gently bobs
+    const currentTarget = game.targetAperture.getPosition();
+    game.playerWinch.aimAt(currentTarget.x, currentTarget.y);
+  }
+  game.input.onKeyUp("KeyN");
+
+  assert.ok(
+    game.collimator.focus >= TARGET_CONFIG.requiredFocus,
+    "KeyN should focus collimator above required threshold"
+  );
+  assert.equal(game.targetAperture.lastEvaluation.status, "ALIGNED");
+  assert.equal(game.targetAperture.isLocked, true, "Aligned narrow beam should lock target");
+  assert.equal(bannerEl.hidden, false, "Success banner should appear when locked");
+  assert.match(statusEl.textContent, /TARGET ALIGNED/);
+  assert.match(detailEl.textContent, /Dock C Target Aperture/);
+
+  // Turning off beam clears lock and hides success banner
+  game.input.onKeyDown("KeyB", false);
+  for (let i = 0; i < 30; i++) {
+    game.update(1 / 60);
+  }
+  assert.equal(game.targetAperture.isLocked, false);
+  assert.equal(bannerEl.hidden, true);
+
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -508,7 +583,7 @@ function testFullGameRenderLoop() {
 
   assert.equal(mockCanvas.width, 2560);
   assert.equal(mockCanvas.height, 1440);
-  assert.match(statusEl.textContent, /Beam 45° \(WIDE\) · Cable \d+%/);
+  assert.match(statusEl.textContent, /ALIGN TO TARGET · Beam 45° \(WIDE\)/);
 
   for (let i = 0; i < 120; i++) {
     game.update(1 / 60);
@@ -516,10 +591,10 @@ function testFullGameRenderLoop() {
   }
 
   assert.ok(ctx.counts.fillRect > 0, "Sky gradient & planks should render");
-  assert.ok(ctx.counts.arc > 0, "Sun, clouds, and beam particles should render");
+  assert.ok(ctx.counts.arc > 0, "Sun, clouds, target & beam particles should render");
   assert.ok(ctx.counts.bezierCurveTo > 0, "Sky-whale body curves should render");
   assert.ok(ctx.counts.quadraticCurveTo > 0, "Sky bridges, cable & fins should render");
-  assert.ok(ctx.counts.fillText > 0, "Dock, anchor & angle labels should render");
+  assert.ok(ctx.counts.fillText > 0, "Dock, target, anchor & angle labels should render");
 
   delete global.window;
 }
@@ -533,8 +608,9 @@ function run() {
   testCableSystemAndControls();
   testParticleBeamAndControls();
   testCollimatorBeamAdjustment();
+  testTargetApertureAlignment();
   testFullGameRenderLoop();
-  console.log("All Phase 6 collimator system tests passed (9/9 suites).");
+  console.log("All Phase 7 target testing suites passed (10/10 suites).");
 }
 
 run();

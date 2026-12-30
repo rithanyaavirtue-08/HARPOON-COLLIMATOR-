@@ -15,13 +15,13 @@
       <div class="hud-card">
         <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
         <h1 class="hud-title">Level 1: Basic Beam Alignment</h1>
-        <p class="hud-subtitle">Phase 6 · Collimator System (Wide vs Narrow Beam)</p>
+        <p class="hud-subtitle">Phase 7 · First Target Testing &amp; Alignment</p>
       </div>
 
       <div class="hud-right">
         <div class="hud-status">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="canvasStatus">Collimator Ready</span>
+          <span id="canvasStatus">Align Beam to Target</span>
         </div>
         <div class="collimator-panel" aria-label="Collimator Focus">
           <div class="collimator-row">
@@ -35,6 +35,12 @@
         </div>
       </div>
     </header>
+
+    <section id="alignmentBanner" class="alignment-banner" aria-live="polite" hidden>
+      <span class="banner-badge">ALIGNMENT VERIFIED</span>
+      <h2 class="banner-title">Target Locked! Beam Aligned Successfully</h2>
+      <p id="alignmentDetail" class="banner-detail">Collimated particle beam coupled with Dock C Target Aperture.</p>
+    </section>
 
     <footer class="controls-hint" aria-label="Controls">
       <span><kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> Move</span>
