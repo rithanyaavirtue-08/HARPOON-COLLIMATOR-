@@ -630,6 +630,19 @@
       };
     }
 
+    getAnchorPoint() {
+      const receiver = this.platforms[this.platforms.length - 1];
+      if (!receiver) {
+        return { x: this.width * 0.8, y: this.height * 0.6, label: "ANCHOR" };
+      }
+      const left = receiver.cx - receiver.width * 0.5;
+      return {
+        x: left + receiver.width - 26,
+        y: receiver.y - 32,
+        label: "COLLIMATOR ANCHOR"
+      };
+    }
+
     update(dt) {
       this.elapsed += dt;
       for (const platform of this.platforms) {
@@ -890,6 +903,17 @@
       };
     }
 
+    getCableOrigin() {
+      const pivot = this.getWinchPivot();
+      const barrelLength = 34;
+      const cos = Math.cos(this.aimAngle);
+      const sin = Math.sin(this.aimAngle);
+      return {
+        x: pivot.x + cos * barrelLength,
+        y: pivot.y + sin * barrelLength
+      };
+    }
+
     setAimAngle(angle) {
       this.aimAngle = Math.max(
         WINCH_CONFIG.minAimAngle,
@@ -955,9 +979,12 @@
         this.spoolAngle += (this.aimAngle - prevAngle) * 2.0;
       }
 
-      this.reeling = input.pointer.isDown;
+      this.reeling = input.isReelInPressed();
+      this.payingOut = input.isSlackenPressed();
       if (this.reeling) {
-        this.spoolAngle += 5.5 * dt;
+        this.spoolAngle -= 5.8 * dt;
+      } else if (this.payingOut) {
+        this.spoolAngle += 5.2 * dt;
       }
     }
 
@@ -1199,26 +1226,319 @@
     }
   }
 
+  const CABLE_CONFIG = {
+    segmentCount: 22,
+    minSlack: 0.015,
+    maxSlack: 0.42,
+    defaultSlack: 0.14,
+    slackRate: 0.24,
+    gravity: 680,
+    damping: 0.96,
+    constraintIterations: 10
+  };
+
   /**
-   * Tracks keyboard and mouse input state for player movement and winch aiming.
+   * Simulates and renders the dynamic Verlet cable connecting the player's
+   * Harpoon Winch to the Dock C Collimator Anchor.
+   */
+  class CableSystem {
+    constructor(dock, playerWinch) {
+      this.dock = dock;
+      this.playerWinch = playerWinch;
+      this.slack = CABLE_CONFIG.defaultSlack;
+      this.elapsed = 0;
+      this.nodes = [];
+      this.pulses = [];
+      this.isReeling = false;
+      this.isSlackening = false;
+      this.resetToEndpoints();
+    }
+
+    resetToEndpoints() {
+      const start = this.playerWinch.getCableOrigin();
+      const end = this.dock.getAnchorPoint();
+      const count = CABLE_CONFIG.segmentCount + 1;
+      const dist = Math.hypot(end.x - start.x, end.y - start.y);
+      const sagAmount = dist * Math.sqrt(0.375 * this.slack);
+
+      this.nodes = [];
+      for (let i = 0; i < count; i++) {
+        const t = i / (count - 1);
+        const sagOffset = 4 * t * (1 - t) * sagAmount;
+        const x = start.x + (end.x - start.x) * t;
+        const y = start.y + (end.y - start.y) * t + sagOffset;
+        this.nodes.push({ x, y, oldX: x, oldY: y });
+      }
+    }
+
+    triggerPulse() {
+      this.pulses.push({ progress: 0, speed: 1.45 });
+    }
+
+    reelIn(dt) {
+      this.slack = Math.max(
+        CABLE_CONFIG.minSlack,
+        this.slack - CABLE_CONFIG.slackRate * dt
+      );
+    }
+
+    payOut(dt) {
+      this.slack = Math.min(
+        CABLE_CONFIG.maxSlack,
+        this.slack + CABLE_CONFIG.slackRate * dt
+      );
+    }
+
+    getTensionPercent() {
+      const ratio =
+        (this.slack - CABLE_CONFIG.minSlack) /
+        (CABLE_CONFIG.maxSlack - CABLE_CONFIG.minSlack);
+      return Math.round((1 - Math.max(0, Math.min(1, ratio))) * 100);
+    }
+
+    getCableLength() {
+      let total = 0;
+      for (let i = 1; i < this.nodes.length; i++) {
+        const a = this.nodes[i - 1];
+        const b = this.nodes[i];
+        total += Math.hypot(b.x - a.x, b.y - a.y);
+      }
+      return total;
+    }
+
+    getMidpoint() {
+      if (this.nodes.length === 0) return { x: 0, y: 0 };
+      const midIndex = Math.floor(this.nodes.length / 2);
+      return {
+        x: this.nodes[midIndex].x,
+        y: this.nodes[midIndex].y
+      };
+    }
+
+    pointAlongCable(progress) {
+      const clamped = Math.max(0, Math.min(1, progress));
+      const maxIndex = this.nodes.length - 1;
+      const scaled = clamped * maxIndex;
+      const idx = Math.min(maxIndex - 1, Math.floor(scaled));
+      const frac = scaled - idx;
+      const a = this.nodes[idx];
+      const b = this.nodes[idx + 1];
+      return {
+        x: a.x + (b.x - a.x) * frac,
+        y: a.y + (b.y - a.y) * frac
+      };
+    }
+
+    update(dt, input) {
+      this.elapsed += dt;
+      this.isReeling = input.isReelInPressed();
+      this.isSlackening = input.isSlackenPressed();
+
+      if (this.isReeling && !this.isSlackening) {
+        this.reelIn(dt);
+      } else if (this.isSlackening && !this.isReeling) {
+        this.payOut(dt);
+      }
+
+      if (input.consumePulse()) {
+        this.triggerPulse();
+      }
+
+      const start = this.playerWinch.getCableOrigin();
+      const end = this.dock.getAnchorPoint();
+      const directDist = Math.max(24, Math.hypot(end.x - start.x, end.y - start.y));
+      const targetTotalLength = directDist * (1 + this.slack);
+      const segLen = targetTotalLength / CABLE_CONFIG.segmentCount;
+      const lastIdx = this.nodes.length - 1;
+
+      const dtSq = dt * dt;
+      const windAmp = 38 * (0.35 + this.slack * 1.4);
+
+      for (let i = 1; i < lastIdx; i++) {
+        const node = this.nodes[i];
+        const vx = (node.x - node.oldX) * CABLE_CONFIG.damping;
+        const vy = (node.y - node.oldY) * CABLE_CONFIG.damping;
+        node.oldX = node.x;
+        node.oldY = node.y;
+
+        const windForce = Math.sin(this.elapsed * 2.4 + i * 0.45) * windAmp;
+        node.x += vx + windForce * dtSq;
+        node.y += vy + CABLE_CONFIG.gravity * dtSq;
+      }
+
+      for (let iter = 0; iter < CABLE_CONFIG.constraintIterations; iter++) {
+        this.nodes[0].x = start.x;
+        this.nodes[0].y = start.y;
+        this.nodes[lastIdx].x = end.x;
+        this.nodes[lastIdx].y = end.y;
+
+        for (let i = 0; i < lastIdx; i++) {
+          const a = this.nodes[i];
+          const b = this.nodes[i + 1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.0001;
+          const diff = (dist - segLen) / dist;
+
+          if (i === 0) {
+            b.x -= dx * diff;
+            b.y -= dy * diff;
+          } else if (i + 1 === lastIdx) {
+            a.x += dx * diff;
+            a.y += dy * diff;
+          } else {
+            a.x += dx * diff * 0.5;
+            a.y += dy * diff * 0.5;
+            b.x -= dx * diff * 0.5;
+            b.y -= dy * diff * 0.5;
+          }
+        }
+      }
+
+      this.nodes[0].x = start.x;
+      this.nodes[0].y = start.y;
+      this.nodes[lastIdx].x = end.x;
+      this.nodes[lastIdx].y = end.y;
+
+      this.pulses = this.pulses.filter((pulse) => {
+        pulse.progress += pulse.speed * dt;
+        return pulse.progress <= 1;
+      });
+    }
+
+    draw(ctx) {
+      if (this.nodes.length < 2) return;
+      const anchor = this.dock.getAnchorPoint();
+      const tensionPct = this.getTensionPercent();
+
+      ctx.save();
+
+      // Anchor lock glow and brass mooring ring on Dock C
+      const lockRadius = 15 + (tensionPct / 100) * 6;
+      const anchorGlow = ctx.createRadialGradient(
+        anchor.x,
+        anchor.y,
+        2,
+        anchor.x,
+        anchor.y,
+        lockRadius
+      );
+      anchorGlow.addColorStop(
+        0,
+        this.isReeling ? "rgba(117, 255, 218, 0.9)" : "rgba(117, 215, 255, 0.72)"
+      );
+      anchorGlow.addColorStop(1, "rgba(117, 215, 255, 0)");
+      ctx.fillStyle = anchorGlow;
+      ctx.beginPath();
+      ctx.arc(anchor.x, anchor.y, lockRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "#e5b168";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(anchor.x, anchor.y, 7.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Cable outer shadow / casing
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(18, 36, 56, 0.78)";
+      ctx.lineWidth = 5;
+      this.traceCablePath(ctx);
+      ctx.stroke();
+
+      // Cable metallic core shifting brighter with tension
+      ctx.strokeStyle = this.isReeling
+        ? "#8efce0"
+        : tensionPct > 70
+          ? "#8be4ff"
+          : "#c7dcf0";
+      ctx.lineWidth = 2.4;
+      this.traceCablePath(ctx);
+      ctx.stroke();
+
+      // Brass guide clamps along the cable to show movement clearly
+      ctx.fillStyle = "#e0a960";
+      for (let i = 4; i < this.nodes.length - 2; i += 4) {
+        const node = this.nodes[i];
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Traveling tension / alignment pulses
+      for (const pulse of this.pulses) {
+        const pt = this.pointAlongCable(pulse.progress);
+        const pulseGlow = ctx.createRadialGradient(pt.x, pt.y, 1, pt.x, pt.y, 14);
+        pulseGlow.addColorStop(0, "rgba(154, 255, 232, 0.98)");
+        pulseGlow.addColorStop(1, "rgba(117, 230, 255, 0)");
+        ctx.fillStyle = pulseGlow;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 14, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Compact anchor label
+      ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = "rgba(232, 246, 255, 0.85)";
+      ctx.textAlign = "center";
+      ctx.fillText(anchor.label, anchor.x, anchor.y - 16);
+
+      ctx.restore();
+    }
+
+    traceCablePath(ctx) {
+      ctx.beginPath();
+      ctx.moveTo(this.nodes[0].x, this.nodes[0].y);
+      for (let i = 1; i < this.nodes.length - 1; i++) {
+        const curr = this.nodes[i];
+        const next = this.nodes[i + 1];
+        const midX = (curr.x + next.x) * 0.5;
+        const midY = (curr.y + next.y) * 0.5;
+        ctx.quadraticCurveTo(curr.x, curr.y, midX, midY);
+      }
+      const last = this.nodes[this.nodes.length - 1];
+      ctx.lineTo(last.x, last.y);
+    }
+  }
+
+  /**
+   * Tracks keyboard and mouse input state for player movement, winch aiming,
+   * and cable controls.
    */
   class InputController {
     constructor() {
       this.keys = new Set();
+      this.pulseQueued = false;
       this.pointer = {
         x: 0,
         y: 0,
         active: false,
-        isDown: false
+        isDown: false,
+        button: 0
       };
     }
 
-    onKeyDown(code) {
+    onKeyDown(code, repeat = false) {
       this.keys.add(code);
+      if (code === "Space" && !repeat) {
+        this.pulseQueued = true;
+      }
     }
 
     onKeyUp(code) {
       this.keys.delete(code);
+    }
+
+    consumePulse() {
+      if (!this.pulseQueued) return false;
+      this.pulseQueued = false;
+      return true;
     }
 
     onPointerMove(x, y) {
@@ -1227,11 +1547,12 @@
       this.pointer.active = true;
     }
 
-    onPointerDown(x, y) {
+    onPointerDown(x, y, button = 0) {
       this.pointer.x = x;
       this.pointer.y = y;
       this.pointer.active = true;
       this.pointer.isDown = true;
+      this.pointer.button = button;
     }
 
     onPointerUp() {
@@ -1261,6 +1582,20 @@
         this.keys.has("KeyE")
       );
     }
+
+    isReelInPressed() {
+      return (
+        this.keys.has("KeyR") ||
+        (this.pointer.isDown && this.pointer.button === 0)
+      );
+    }
+
+    isSlackenPressed() {
+      return (
+        this.keys.has("KeyF") ||
+        (this.pointer.isDown && this.pointer.button === 2)
+      );
+    }
   }
 
   /**
@@ -1277,6 +1612,7 @@
       this.skyWhale = new SkyWhale(this.width, this.height);
       this.cloudDock = new CloudDockEnvironment(this.width, this.height);
       this.playerWinch = new PlayerWinch(this.cloudDock);
+      this.cable = new CableSystem(this.cloudDock, this.playerWinch);
       this.input = new InputController();
       this.lastTimestamp = 0;
 
@@ -1286,6 +1622,7 @@
       this.handlePointerMove = this.handlePointerMove.bind(this);
       this.handlePointerDown = this.handlePointerDown.bind(this);
       this.handlePointerUp = this.handlePointerUp.bind(this);
+      this.handleContextMenu = this.handleContextMenu.bind(this);
       this.handleWheel = this.handleWheel.bind(this);
       this.frame = this.frame.bind(this);
     }
@@ -1297,6 +1634,7 @@
       window.addEventListener("keyup", this.handleKeyUp);
       this.canvas.addEventListener("pointermove", this.handlePointerMove);
       this.canvas.addEventListener("pointerdown", this.handlePointerDown);
+      this.canvas.addEventListener("contextmenu", this.handleContextMenu);
       window.addEventListener("pointerup", this.handlePointerUp);
       this.canvas.addEventListener("wheel", this.handleWheel, { passive: true });
       requestAnimationFrame(this.frame);
@@ -1314,7 +1652,10 @@
     }
 
     handleKeyDown(event) {
-      this.input.onKeyDown(event.code);
+      if (event.code === "Space" && typeof event.preventDefault === "function") {
+        event.preventDefault();
+      }
+      this.input.onKeyDown(event.code, Boolean(event.repeat));
     }
 
     handleKeyUp(event) {
@@ -1329,12 +1670,18 @@
 
     handlePointerDown(event) {
       const coords = this.getCanvasCoords(event);
-      this.input.onPointerDown(coords.x, coords.y);
+      this.input.onPointerDown(coords.x, coords.y, event.button || 0);
       this.playerWinch.aimAt(coords.x, coords.y);
     }
 
     handlePointerUp() {
       this.input.onPointerUp();
+    }
+
+    handleContextMenu(event) {
+      if (typeof event.preventDefault === "function") {
+        event.preventDefault();
+      }
     }
 
     handleWheel(event) {
@@ -1359,13 +1706,16 @@
       this.skyWhale.resize(this.width, this.height);
       this.cloudDock.resize(this.width, this.height);
       this.playerWinch.syncPositionToDock();
+      this.cable.resetToEndpoints();
       this.updateStatusText();
     }
 
     updateStatusText() {
       if (!this.statusEl) return;
       const angleDeg = this.playerWinch.getAimDegrees();
-      this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Winch ${angleDeg}° · ${this.width}×${this.height}`;
+      const tensionPct = this.cable.getTensionPercent();
+      const cableMeters = Math.round(this.cable.getCableLength() / 12);
+      this.statusEl.textContent = `${this.playerWinch.zoneLabel} · Winch ${angleDeg}° · Cable ${cableMeters}m (${tensionPct}% Tension)`;
     }
 
     update(dt) {
@@ -1373,6 +1723,7 @@
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
       this.playerWinch.update(dt, this.input);
+      this.cable.update(dt, this.input);
       this.updateStatusText();
     }
 
@@ -1381,6 +1732,7 @@
       this.sky.drawBackdrop(this.ctx);
       this.skyWhale.draw(this.ctx);
       this.cloudDock.draw(this.ctx);
+      this.cable.draw(this.ctx);
       this.playerWinch.draw(this.ctx);
       this.sky.drawForegroundClouds(this.ctx);
     }
@@ -1410,10 +1762,12 @@
     module.exports = {
       SKY_CONFIG,
       WINCH_CONFIG,
+      CABLE_CONFIG,
       SkyBackground,
       SkyWhale,
       CloudDockEnvironment,
       PlayerWinch,
+      CableSystem,
       InputController,
       Game
     };

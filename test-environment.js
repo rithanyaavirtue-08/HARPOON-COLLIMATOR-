@@ -6,10 +6,12 @@ const path = require("node:path");
 const {
   SKY_CONFIG,
   WINCH_CONFIG,
+  CABLE_CONFIG,
   SkyBackground,
   SkyWhale,
   CloudDockEnvironment,
   PlayerWinch,
+  CableSystem,
   InputController,
   Game
 } = require("./game.js");
@@ -40,6 +42,7 @@ function createMockContext() {
     strokeStyle: "",
     lineWidth: 1,
     lineCap: "butt",
+    lineJoin: "miter",
     lineDashOffset: 0,
     font: "",
     textAlign: "left",
@@ -95,8 +98,9 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 3/, "HTML HUD should reflect Phase 3");
+  assert.match(html, /Phase 4/, "HTML HUD should reflect Phase 4");
   assert.match(html, /controls-hint/, "HTML should include keyboard & mouse controls hint");
+  assert.match(html, /Reel In/, "HTML should describe cable reel control");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
   assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
 }
@@ -227,12 +231,113 @@ function testPlayerAndWinchControls() {
       player.aimAngle <= WINCH_CONFIG.maxAimAngle
   );
 
-  // Mouse hold reels spool
+  // Mouse hold reels spool (when aimed at target, holding left click reels drum)
+  player.aimAt(pivot.x + 120, pivot.y - 90);
   const spoolBefore = player.spoolAngle;
-  input.onPointerDown(pivot.x + 120, pivot.y - 90);
+  input.onPointerDown(pivot.x + 120, pivot.y - 90, 0);
   player.update(0.25, input);
   input.onPointerUp();
-  assert.ok(player.spoolAngle > spoolBefore, "Holding mouse should rotate winch spool");
+  assert.ok(player.spoolAngle < spoolBefore, "Holding left mouse should reel winch spool");
+}
+
+function testCableSystemAndControls() {
+  const dock = new CloudDockEnvironment(1280, 720);
+  const player = new PlayerWinch(dock);
+  const cable = new CableSystem(dock, player);
+  const input = new InputController();
+
+  // Verify cable connects winch origin to Dock C anchor
+  const origin = player.getCableOrigin();
+  const anchor = dock.getAnchorPoint();
+  assert.ok(Math.abs(cable.nodes[0].x - origin.x) < 0.01);
+  assert.ok(Math.abs(cable.nodes[0].y - origin.y) < 0.01);
+  const lastNode = cable.nodes[cable.nodes.length - 1];
+  assert.ok(Math.abs(lastNode.x - anchor.x) < 0.01);
+  assert.ok(Math.abs(lastNode.y - anchor.y) < 0.01);
+
+  // Verify cable movement during gameplay when player walks & rotates winch
+  const initialLength = cable.getCableLength();
+  const initialMid = cable.getMidpoint();
+  input.onKeyDown("KeyD");
+  for (let i = 0; i < 45; i++) {
+    dock.update(1 / 60);
+    player.update(1 / 60, input);
+    cable.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyD");
+  const movedLength = cable.getCableLength();
+  const movedMid = cable.getMidpoint();
+  assert.ok(
+    movedLength < initialLength - 100,
+    "Moving toward Dock C anchor should shorten total cable span"
+  );
+  assert.ok(
+    Math.hypot(movedMid.x - initialMid.x, movedMid.y - initialMid.y) > 40,
+    "Cable midpoint should move dynamically with player and dock"
+  );
+
+  // Test KeyR (Reel In) tightens slack and raises tension
+  const slackBeforeReel = cable.slack;
+  const tensionBeforeReel = cable.getTensionPercent();
+  input.onKeyDown("KeyR");
+  for (let i = 0; i < 30; i++) {
+    player.update(1 / 60, input);
+    cable.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyR");
+  assert.ok(cable.slack < slackBeforeReel, "KeyR should reel in cable slack");
+  assert.ok(
+    cable.getTensionPercent() > tensionBeforeReel,
+    "Reeling in should increase cable tension"
+  );
+
+  // Test KeyF (Slacken) increases slack and deepens catenary sag
+  const slackBeforePayOut = cable.slack;
+  const midYBeforePayOut = cable.getMidpoint().y;
+  input.onKeyDown("KeyF");
+  for (let i = 0; i < 60; i++) {
+    player.update(1 / 60, input);
+    cable.update(1 / 60, input);
+  }
+  input.onKeyUp("KeyF");
+  assert.ok(cable.slack > slackBeforePayOut, "KeyF should pay out cable slack");
+  assert.ok(
+    cable.getMidpoint().y > midYBeforePayOut,
+    "Paying out slack should increase cable sag"
+  );
+
+  // Test Right-click hold (button 2) also slackens and Left-click (button 0) reels in
+  const slackBeforeRightClick = cable.slack;
+  input.onPointerDown(500, 300, 2);
+  for (let i = 0; i < 20; i++) {
+    player.update(1 / 60, input);
+    cable.update(1 / 60, input);
+  }
+  input.onPointerUp();
+  assert.ok(
+    cable.slack >= slackBeforeRightClick &&
+      cable.slack <= CABLE_CONFIG.maxSlack,
+    "Right-click hold should pay out cable up to maxSlack"
+  );
+
+  const slackBeforeLeftClick = cable.slack;
+  input.onPointerDown(500, 300, 0);
+  for (let i = 0; i < 25; i++) {
+    player.update(1 / 60, input);
+    cable.update(1 / 60, input);
+  }
+  input.onPointerUp();
+  assert.ok(cable.slack < slackBeforeLeftClick, "Left-click hold should reel in cable");
+
+  // Test Space key triggers tension pulse that travels along the cable
+  input.onKeyDown("Space", false);
+  cable.update(1 / 60, input);
+  assert.equal(cable.pulses.length, 1, "Space should emit a cable pulse");
+  const pulseStart = cable.pulses[0].progress;
+  for (let i = 0; i < 15; i++) {
+    cable.update(1 / 60, input);
+  }
+  assert.ok(cable.pulses[0].progress > pulseStart, "Pulse should travel along cable");
 }
 
 function testFullGameRenderLoop() {
@@ -253,7 +358,7 @@ function testFullGameRenderLoop() {
 
   assert.equal(mockCanvas.width, 2560);
   assert.equal(mockCanvas.height, 1440);
-  assert.match(statusEl.textContent, /Winch 45° · 1280×720/);
+  assert.match(statusEl.textContent, /Winch 45° · Cable \d+m \(\d+% Tension\)/);
 
   for (let i = 0; i < 120; i++) {
     game.update(1 / 60);
@@ -263,8 +368,8 @@ function testFullGameRenderLoop() {
   assert.ok(ctx.counts.fillRect > 0, "Sky gradient & planks should render");
   assert.ok(ctx.counts.arc > 0, "Sun, clouds, and lanterns should render");
   assert.ok(ctx.counts.bezierCurveTo > 0, "Sky-whale body curves should render");
-  assert.ok(ctx.counts.quadraticCurveTo > 0, "Sky bridges & fins should render");
-  assert.ok(ctx.counts.fillText > 0, "Dock & angle labels should render");
+  assert.ok(ctx.counts.quadraticCurveTo > 0, "Sky bridges, cable & fins should render");
+  assert.ok(ctx.counts.fillText > 0, "Dock, anchor & angle labels should render");
 
   delete global.window;
 }
@@ -275,8 +380,9 @@ function run() {
   testSkyWhale();
   testCloudDockAndBridges();
   testPlayerAndWinchControls();
+  testCableSystemAndControls();
   testFullGameRenderLoop();
-  console.log("All Phase 3 player & winch tests passed (6/6 suites).");
+  console.log("All Phase 4 cable system tests passed (7/7 suites).");
 }
 
 run();
