@@ -1178,7 +1178,7 @@
       return Math.round((-this.aimAngle * 180) / Math.PI);
     }
 
-    update(dt, input) {
+    update(dt, input, allowAim = true) {
       this.elapsed += dt;
 
       const moveAxis =
@@ -1231,17 +1231,19 @@
       this.slope = surface.slope;
       this.zoneLabel = surface.zoneLabel;
 
-      if (rotateAxis !== 0) {
-        this.aimMode = "keyboard";
-        const prevAngle = this.aimAngle;
-        this.setAimAngle(
-          this.aimAngle + rotateAxis * WINCH_CONFIG.rotateSpeed * dt
-        );
-        this.spoolAngle += (this.aimAngle - prevAngle) * 2.4;
-      } else if (this.aimMode === "mouse" && input.pointer.active) {
-        const prevAngle = this.aimAngle;
-        this.aimAt(input.pointer.x, input.pointer.y);
-        this.spoolAngle += (this.aimAngle - prevAngle) * 2.0;
+      if (allowAim) {
+        if (rotateAxis !== 0) {
+          this.aimMode = "keyboard";
+          const prevAngle = this.aimAngle;
+          this.setAimAngle(
+            this.aimAngle + rotateAxis * WINCH_CONFIG.rotateSpeed * dt
+          );
+          this.spoolAngle += (this.aimAngle - prevAngle) * 2.4;
+        } else if (this.aimMode === "mouse" && input.pointer.active) {
+          const prevAngle = this.aimAngle;
+          this.aimAt(input.pointer.x, input.pointer.y);
+          this.spoolAngle += (this.aimAngle - prevAngle) * 2.0;
+        }
       }
 
       this.reeling = input.isReelInPressed();
@@ -1619,7 +1621,7 @@
       };
     }
 
-    update(dt, input) {
+    update(dt, input, allowAim = true) {
       this.elapsed += dt;
       this.isReeling = input.isReelInPressed();
       this.isSlackening = input.isSlackenPressed();
@@ -1917,7 +1919,7 @@
       return "FOCUSING";
     }
 
-    update(dt, input) {
+    update(dt, input, allowAim = true) {
       if (input.consumeCollimatorToggle()) {
         this.togglePreset();
       }
@@ -1960,23 +1962,31 @@
       this.width = width;
       this.height = height;
       this.enabled = true;
+      this.splitEnabled = false;
+      this.activePathway = 1;
       this.deflectionOffset = 0;
       this.angle = playerWinch.aimAngle;
+      this.pathwayBAngle = this.clampSkyAngle(this.angle - 0.42);
+      this.pathwayBMode = "keyboard";
       this.elapsed = 0;
       this.spawnTimer = 0;
       this.ringTimer = 0;
+      this.sparkTimer = 0;
+      this.impactTimer = 0;
       this.surge = 0;
       this.particles = [];
       this.nozzleRings = [];
       this.sparks = [];
       this.impactParticles = [];
-      this.sparkTimer = 0;
-      this.impactTimer = 0;
       this.seedInitialParticles();
     }
 
-    reset() {
+    reset(preserveSplit = false) {
       this.enabled = true;
+      if (!preserveSplit) {
+        this.splitEnabled = false;
+      }
+      this.activePathway = 1;
       this.deflectionOffset = 0;
       this.spawnTimer = 0;
       this.ringTimer = 0;
@@ -1988,6 +1998,59 @@
       this.sparks = [];
       this.impactParticles = [];
       this.seedInitialParticles();
+      this.pathwayBAngle = this.clampSkyAngle(this.angle - 0.42);
+      this.pathwayBMode = "keyboard";
+    }
+
+    clampSkyAngle(angle) {
+      return Math.max(-Math.PI + 0.04, Math.min(-0.04, angle));
+    }
+
+    setSplitEnabled(enabled) {
+      const next = Boolean(enabled);
+      if (next && !this.splitEnabled) {
+        this.pathwayBAngle = this.clampSkyAngle(this.angle - 0.42);
+        this.pathwayBMode = "keyboard";
+      }
+      this.splitEnabled = next;
+      if (!this.splitEnabled) {
+        this.activePathway = 1;
+      }
+    }
+
+    setActivePathway(pathwayId) {
+      if (!this.splitEnabled) {
+        this.activePathway = 1;
+        return;
+      }
+      this.activePathway = pathwayId === 2 ? 2 : 1;
+    }
+
+    setSecondaryAngle(angle) {
+      this.pathwayBAngle = this.clampSkyAngle(angle);
+    }
+
+    aimSecondaryAt(targetX, targetY) {
+      const origin = this.playerWinch.getCableOrigin();
+      const angle = Math.atan2(targetY - origin.y, targetX - origin.x);
+      this.pathwayBMode = "mouse";
+      this.setSecondaryAngle(angle);
+    }
+
+    getPathways() {
+      const pathways = [{ id: 1, angle: this.angle, style: "primary" }];
+      if (this.splitEnabled) {
+        pathways.push({
+          id: 2,
+          angle: this.pathwayBAngle,
+          style: "secondary"
+        });
+      }
+      return pathways;
+    }
+
+    getSecondaryDegrees() {
+      return Math.round((-this.pathwayBAngle * 180) / Math.PI);
     }
 
     resize(width, height) {
@@ -2052,12 +2115,15 @@
 
     spawnParticle(origin) {
       if (this.particles.length >= BEAM_CONFIG.maxParticles) return;
+      const pathways = this.getPathways();
+      const pathway =
+        pathways[Math.floor(Math.random() * pathways.length)] || pathways[0];
       const spreadAngle = this.collimator.getSpreadAngle();
-      const pAngle = this.angle + (Math.random() - 0.5) * 2 * spreadAngle;
+      const pAngle = pathway.angle + (Math.random() - 0.5) * 2 * spreadAngle;
       const cos = Math.cos(pAngle);
       const sin = Math.sin(pAngle);
-      const perpX = -Math.sin(this.angle);
-      const perpY = Math.cos(this.angle);
+      const perpX = -Math.sin(pathway.angle);
+      const perpY = Math.cos(pathway.angle);
       const speed =
         (BEAM_CONFIG.minParticleSpeed +
           Math.random() *
@@ -2074,7 +2140,8 @@
         radius: 1.8 + (1 - this.collimator.focus * 0.35) * (Math.random() * 2.6),
         life: 0,
         maxLife: 0.72 + Math.random() * 0.45,
-        hueShift: Math.random()
+        hueShift: Math.random(),
+        pathwayId: pathway.id
       });
     }
 
@@ -2121,11 +2188,23 @@
       this.elapsed += dt;
       this.surge = Math.max(0, this.surge - dt * 1.4);
 
+      if (input.consumeSplitToggle()) {
+        this.setSplitEnabled(!this.splitEnabled);
+      }
+
+      const selectedPathway = input.consumeSelectedPathway();
+      if (selectedPathway === "toggle") {
+        this.setActivePathway(this.activePathway === 1 ? 2 : 1);
+      } else if (selectedPathway === 1 || selectedPathway === 2) {
+        this.setActivePathway(selectedPathway);
+      }
+
       if (input.consumeBeamToggle()) {
         this.enabled = !this.enabled;
       }
       if (input.consumeBeamReset()) {
         this.setDeflection(0);
+        this.pathwayBAngle = this.clampSkyAngle(this.angle - 0.42);
       }
 
       const trimAxis =
@@ -2137,6 +2216,31 @@
         );
       } else {
         this.syncAngle();
+      }
+
+      if (this.splitEnabled) {
+        const secDedicatedAxis =
+          (input.isSecondaryCWPressed() ? 1 : 0) -
+          (input.isSecondaryCCWPressed() ? 1 : 0);
+        const rotateAxis =
+          (input.isRotateCWPressed() ? 1 : 0) -
+          (input.isRotateCCWPressed() ? 1 : 0);
+
+        if (secDedicatedAxis !== 0) {
+          this.pathwayBMode = "keyboard";
+          this.setSecondaryAngle(
+            this.pathwayBAngle + secDedicatedAxis * BEAM_CONFIG.deflectionSpeed * dt
+          );
+        } else if (this.activePathway === 2) {
+          if (rotateAxis !== 0) {
+            this.pathwayBMode = "keyboard";
+            this.setSecondaryAngle(
+              this.pathwayBAngle + rotateAxis * WINCH_CONFIG.rotateSpeed * dt
+            );
+          } else if (this.pathwayBMode === "mouse" && input.pointer.active) {
+            this.aimSecondaryAt(input.pointer.x, input.pointer.y);
+          }
+        }
       }
 
       if (this.enabled) {
@@ -2208,31 +2312,39 @@
       });
     }
 
-    draw(ctx) {
-      const origin = this.playerWinch.getCableOrigin();
-      const beamLen = this.getBeamLength();
-      const cos = Math.cos(this.angle);
-      const sin = Math.sin(this.angle);
+    drawBeamPathway(
+      ctx,
+      origin,
+      pathway,
+      beamLen,
+      startHalf,
+      endHalf,
+      focus,
+      outerAlpha,
+      coreAlpha,
+      pulse
+    ) {
+      const cos = Math.cos(pathway.angle);
+      const sin = Math.sin(pathway.angle);
       const perpX = -sin;
       const perpY = cos;
       const endX = origin.x + cos * beamLen;
       const endY = origin.y + sin * beamLen;
+      const isSecondary = pathway.style === "secondary";
 
-      const startHalf = this.collimator.getStartHalfWidth();
-      const endHalf = this.collimator.getEndHalfWidth(beamLen);
-      const focus = this.collimator.focus;
-      const outerAlpha = this.collimator.getOuterOpacity();
-      const coreAlpha = this.collimator.getCoreOpacity();
-
-      ctx.save();
-
-      if (this.enabled) {
-        ctx.globalCompositeOperation = "lighter";
-
-        const pulse = 1 + Math.sin(this.elapsed * 5.2) * 0.12 + this.surge * 0.3;
-
-        // Wide vs Narrow conical beam envelope
-        const coneGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+      // Wide vs Narrow conical beam envelope
+      const coneGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+      if (isSecondary) {
+        coneGrad.addColorStop(
+          0,
+          `rgba(255, 232, 165, ${(outerAlpha + 0.36).toFixed(2)})`
+        );
+        coneGrad.addColorStop(
+          0.38,
+          `rgba(255, 198, 96, ${(outerAlpha + 0.14).toFixed(2)})`
+        );
+        coneGrad.addColorStop(1, "rgba(255, 180, 72, 0)");
+      } else {
         coneGrad.addColorStop(
           0,
           `rgba(165, 255, 250, ${(outerAlpha + 0.38).toFixed(2)})`
@@ -2242,69 +2354,120 @@
           `rgba(88, 232, 255, ${(outerAlpha + 0.16).toFixed(2)})`
         );
         coneGrad.addColorStop(1, "rgba(56, 186, 255, 0)");
+      }
 
-        ctx.fillStyle = coneGrad;
-        ctx.beginPath();
-        ctx.moveTo(origin.x + perpX * startHalf * pulse, origin.y + perpY * startHalf * pulse);
-        ctx.lineTo(endX + perpX * endHalf * pulse, endY + perpY * endHalf * pulse);
-        ctx.lineTo(endX - perpX * endHalf * pulse, endY - perpY * endHalf * pulse);
-        ctx.lineTo(origin.x - perpX * startHalf * pulse, origin.y - perpY * startHalf * pulse);
-        ctx.closePath();
-        ctx.fill();
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.moveTo(origin.x + perpX * startHalf * pulse, origin.y + perpY * startHalf * pulse);
+      ctx.lineTo(endX + perpX * endHalf * pulse, endY + perpY * endHalf * pulse);
+      ctx.lineTo(endX - perpX * endHalf * pulse, endY - perpY * endHalf * pulse);
+      ctx.lineTo(origin.x - perpX * startHalf * pulse, origin.y - perpY * startHalf * pulse);
+      ctx.closePath();
+      ctx.fill();
 
-        // Outer divergence edge rays to show wide fan vs narrow parallel beam
-        ctx.strokeStyle =
-          focus >= 0.72
-            ? "rgba(138, 255, 234, 0.55)"
-            : "rgba(255, 224, 138, 0.42)";
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([8, 6]);
-        ctx.beginPath();
-        ctx.moveTo(origin.x + perpX * startHalf, origin.y + perpY * startHalf);
-        ctx.lineTo(endX + perpX * endHalf, endY + perpY * endHalf);
-        ctx.moveTo(origin.x - perpX * startHalf, origin.y - perpY * startHalf);
-        ctx.lineTo(endX - perpX * endHalf, endY - perpY * endHalf);
-        ctx.stroke();
-        ctx.setLineDash([]);
+      // Outer divergence edge rays to show wide fan vs narrow parallel beam
+      ctx.strokeStyle = isSecondary
+        ? "rgba(255, 220, 130, 0.52)"
+        : focus >= 0.72
+          ? "rgba(138, 255, 234, 0.55)"
+          : "rgba(255, 224, 138, 0.42)";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(origin.x + perpX * startHalf, origin.y + perpY * startHalf);
+      ctx.lineTo(endX + perpX * endHalf, endY + perpY * endHalf);
+      ctx.moveTo(origin.x - perpX * startHalf, origin.y - perpY * startHalf);
+      ctx.lineTo(endX - perpX * endHalf, endY - perpY * endHalf);
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-        // Mid plasma sheath (narrower & brighter as focus increases)
-        const sheathGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+      // Mid plasma sheath (narrower & brighter as focus increases)
+      const sheathGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+      if (isSecondary) {
+        sheathGrad.addColorStop(0, `rgba(255, 240, 190, ${coreAlpha.toFixed(2)})`);
+        sheathGrad.addColorStop(0.5, `rgba(255, 204, 108, ${(coreAlpha * 0.55).toFixed(2)})`);
+        sheathGrad.addColorStop(1, "rgba(255, 178, 72, 0)");
+      } else {
         sheathGrad.addColorStop(0, `rgba(195, 255, 252, ${coreAlpha.toFixed(2)})`);
         sheathGrad.addColorStop(0.5, `rgba(98, 240, 255, ${(coreAlpha * 0.55).toFixed(2)})`);
         sheathGrad.addColorStop(1, "rgba(70, 200, 255, 0)");
+      }
 
-        ctx.lineCap = "round";
-        ctx.strokeStyle = sheathGrad;
-        ctx.lineWidth = (14 - focus * 5) * pulse;
-        ctx.beginPath();
-        ctx.moveTo(origin.x, origin.y);
-        ctx.lineTo(endX, endY);
-        ctx.stroke();
+      ctx.lineCap = "round";
+      ctx.strokeStyle = sheathGrad;
+      ctx.lineWidth = (14 - focus * 5) * pulse;
+      ctx.beginPath();
+      ctx.moveTo(origin.x, origin.y);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
 
-        // Animated traveling energy wave bands along the beam
-        ctx.strokeStyle = `rgba(225, 255, 255, ${(0.28 + focus * 0.45).toFixed(2)})`;
-        ctx.lineWidth = (5.5 - focus * 1.5) * pulse;
-        ctx.setLineDash([18, 24]);
-        ctx.lineDashOffset = -this.elapsed * (200 + focus * 140);
-        ctx.beginPath();
-        ctx.moveTo(origin.x, origin.y);
-        ctx.lineTo(endX, endY);
-        ctx.stroke();
-        ctx.setLineDash([]);
+      // Animated traveling energy wave bands along the beam
+      ctx.strokeStyle = isSecondary
+        ? `rgba(255, 248, 215, ${(0.28 + focus * 0.45).toFixed(2)})`
+        : `rgba(225, 255, 255, ${(0.28 + focus * 0.45).toFixed(2)})`;
+      ctx.lineWidth = (5.5 - focus * 1.5) * pulse;
+      ctx.setLineDash([18, 24]);
+      ctx.lineDashOffset = -this.elapsed * (200 + focus * 140);
+      ctx.beginPath();
+      ctx.moveTo(origin.x, origin.y);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-        // Crisp luminous inner beam core (intense when collimated narrow)
-        const coreGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
-        coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, coreAlpha + 0.2).toFixed(2)})`);
-        coreGrad.addColorStop(0.55, `rgba(185, 252, 255, ${(coreAlpha * 0.85).toFixed(2)})`);
-        coreGrad.addColorStop(1, "rgba(120, 235, 255, 0)");
-        ctx.strokeStyle = coreGrad;
-        ctx.lineWidth = (2.2 + focus * 2.4) * (1 + this.surge * 0.25);
-        ctx.beginPath();
-        ctx.moveTo(origin.x, origin.y);
-        ctx.lineTo(endX, endY);
-        ctx.stroke();
+      // Crisp luminous inner beam core
+      const coreGrad = ctx.createLinearGradient(origin.x, origin.y, endX, endY);
+      coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, coreAlpha + 0.2).toFixed(2)})`);
+      coreGrad.addColorStop(
+        0.55,
+        isSecondary
+          ? `rgba(255, 232, 165, ${(coreAlpha * 0.85).toFixed(2)})`
+          : `rgba(185, 252, 255, ${(coreAlpha * 0.85).toFixed(2)})`
+      );
+      coreGrad.addColorStop(1, "rgba(120, 235, 255, 0)");
+      ctx.strokeStyle = coreGrad;
+      ctx.lineWidth = (2.2 + focus * 2.4) * (1 + this.surge * 0.25);
+      ctx.beginPath();
+      ctx.moveTo(origin.x, origin.y);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+    }
 
-        // Emitter nozzle flare
+    draw(ctx) {
+      const origin = this.playerWinch.getCableOrigin();
+      const beamLen = this.getBeamLength();
+      const cos = Math.cos(this.angle);
+      const sin = Math.sin(this.angle);
+
+      const startHalf = this.collimator.getStartHalfWidth();
+      const endHalf = this.collimator.getEndHalfWidth(beamLen);
+      const focus = this.collimator.focus;
+      const outerAlpha = this.collimator.getOuterOpacity();
+      const coreAlpha = this.collimator.getCoreOpacity();
+      const pathways = this.getPathways();
+
+      ctx.save();
+
+      if (this.enabled) {
+        ctx.globalCompositeOperation = "lighter";
+
+        const pulse = 1 + Math.sin(this.elapsed * 5.2) * 0.12 + this.surge * 0.3;
+
+        for (const pathway of pathways) {
+          this.drawBeamPathway(
+            ctx,
+            origin,
+            pathway,
+            beamLen,
+            startHalf,
+            endHalf,
+            focus,
+            outerAlpha,
+            coreAlpha,
+            pulse
+          );
+        }
+
+        // Emitter nozzle flare & optical splitter prism when split
         const flareRadius = (20 + focus * 8) * pulse;
         const flare = ctx.createRadialGradient(
           origin.x,
@@ -2321,6 +2484,15 @@
         ctx.beginPath();
         ctx.arc(origin.x, origin.y, flareRadius, 0, Math.PI * 2);
         ctx.fill();
+
+        if (this.splitEnabled) {
+          ctx.save();
+          ctx.translate(origin.x, origin.y);
+          ctx.rotate(this.angle + Math.PI / 4);
+          ctx.fillStyle = "rgba(220, 255, 255, 0.85)";
+          ctx.fillRect(-5, -5, 10, 10);
+          ctx.restore();
+        }
 
         // Expanding collimator pulse rings near the nozzle (scaled by aperture width)
         for (const ring of this.nozzleRings) {
@@ -2348,7 +2520,12 @@
         const alpha = (1 - progress) * (0.65 + focus * 0.3) * twinkle;
         const r = p.radius * (1 - progress * 0.45);
         const halo = ctx.createRadialGradient(p.x, p.y, 0.4, p.x, p.y, r * 3.2);
-        const tint = p.hueShift > 0.45 ? "140, 252, 255" : "130, 255, 224";
+        const tint =
+          p.pathwayId === 2
+            ? "255, 214, 128"
+            : p.hueShift > 0.45
+              ? "140, 252, 255"
+              : "130, 255, 224";
         halo.addColorStop(0, `rgba(255, 255, 255, ${alpha.toFixed(3)})`);
         halo.addColorStop(0.4, `rgba(${tint}, ${(alpha * 0.72).toFixed(3)})`);
         halo.addColorStop(1, `rgba(${tint}, 0)`);
@@ -2514,12 +2691,12 @@
       };
     }
 
-    evaluateAlignment(beam, origin) {
+    evaluatePathway(beam, origin, angle, pathwayId = 1) {
       const target = this.getPosition();
       const dx = target.x - origin.x;
       const dy = target.y - origin.y;
-      const cos = Math.cos(beam.angle);
-      const sin = Math.sin(beam.angle);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
       const proj = dx * cos + dy * sin;
       const perpDist = Math.abs(dx * -sin + dy * cos);
       const beamLen = beam.getBeamLength();
@@ -2536,7 +2713,8 @@
           isCrossing: false,
           proj,
           perpDist,
-          beamHalfWidth
+          beamHalfWidth,
+          pathwayId
         };
       }
 
@@ -2553,7 +2731,8 @@
           isCrossing: false,
           proj,
           perpDist,
-          beamHalfWidth
+          beamHalfWidth,
+          pathwayId
         };
       }
 
@@ -2567,7 +2746,8 @@
           isCrossing: false,
           proj,
           perpDist,
-          beamHalfWidth
+          beamHalfWidth,
+          pathwayId
         };
       }
 
@@ -2578,7 +2758,8 @@
           isCrossing: true,
           proj,
           perpDist,
-          beamHalfWidth
+          beamHalfWidth,
+          pathwayId
         };
       }
 
@@ -2589,7 +2770,8 @@
           isCrossing,
           proj,
           perpDist,
-          beamHalfWidth
+          beamHalfWidth,
+          pathwayId
         };
       }
 
@@ -2599,8 +2781,36 @@
         isCrossing: true,
         proj,
         perpDist,
-        beamHalfWidth
+        beamHalfWidth,
+        pathwayId
       };
+    }
+
+    evaluateAlignment(beam, origin) {
+      const pathways =
+        typeof beam.getPathways === "function"
+          ? beam.getPathways()
+          : [{ id: 1, angle: beam.angle }];
+      const rank = {
+        ALIGNED: 4,
+        NEEDS_COLLIMATION: 3,
+        OUT_OF_RANGE: 2,
+        ALIGN_AIM: 1,
+        BEAM_OFF: 0
+      };
+
+      let best = null;
+      for (const pathway of pathways) {
+        const result = this.evaluatePathway(beam, origin, pathway.angle, pathway.id);
+        if (
+          !best ||
+          rank[result.status] > rank[best.status] ||
+          (rank[result.status] === rank[best.status] && result.perpDist < best.perpDist)
+        ) {
+          best = result;
+        }
+      }
+      return best;
     }
 
     update(dt, beam, origin) {
@@ -2759,6 +2969,8 @@
       this.beamToggleQueued = false;
       this.beamResetQueued = false;
       this.collimatorToggleQueued = false;
+      this.splitToggleQueued = false;
+      this.selectedPathwayQueued = null;
       this.nextLevelQueued = false;
       this.restartQueued = false;
       this.pointer = {
@@ -2783,6 +2995,18 @@
       }
       if (code === "KeyV" && !repeat) {
         this.collimatorToggleQueued = true;
+      }
+      if (code === "KeyG" && !repeat) {
+        this.splitToggleQueued = true;
+      }
+      if (code === "Digit1" && !repeat) {
+        this.selectedPathwayQueued = 1;
+      }
+      if (code === "Digit2" && !repeat) {
+        this.selectedPathwayQueued = 2;
+      }
+      if (code === "Tab" && !repeat) {
+        this.selectedPathwayQueued = "toggle";
       }
       if (code === "Enter" && !repeat) {
         this.nextLevelQueued = true;
@@ -2818,6 +3042,18 @@
       if (!this.collimatorToggleQueued) return false;
       this.collimatorToggleQueued = false;
       return true;
+    }
+
+    consumeSplitToggle() {
+      if (!this.splitToggleQueued) return false;
+      this.splitToggleQueued = false;
+      return true;
+    }
+
+    consumeSelectedPathway() {
+      const value = this.selectedPathwayQueued;
+      this.selectedPathwayQueued = null;
+      return value;
     }
 
     consumeNextLevel() {
@@ -2882,6 +3118,14 @@
       return this.keys.has("KeyC");
     }
 
+    isSecondaryCCWPressed() {
+      return this.keys.has("KeyJ");
+    }
+
+    isSecondaryCWPressed() {
+      return this.keys.has("KeyL");
+    }
+
     isNarrowPressed() {
       return this.keys.has("KeyN") || this.keys.has("BracketRight");
     }
@@ -2944,6 +3188,8 @@
       this.hudSubtitleEl = null;
       this.hudRestartBtn = null;
       this.hudDualBtn = null;
+      this.hudSplitBtn = null;
+      this.pathwayStatsEl = null;
       this.completionUi = null;
 
       if (typeof document !== "undefined") {
@@ -2952,6 +3198,7 @@
           fillEl: document.getElementById("collimatorFill"),
           statsEl: document.getElementById("collimatorStats")
         };
+        this.pathwayStatsEl = document.getElementById("pathwayStats");
         this.targetProgressUi = {
           summaryEl: document.getElementById("targetSummary"),
           rows: [
@@ -2975,6 +3222,7 @@
         this.hudSubtitleEl = document.getElementById("hudSubtitle");
         this.hudRestartBtn = document.getElementById("hudRestartBtn");
         this.hudDualBtn = document.getElementById("hudDualBtn");
+        this.hudSplitBtn = document.getElementById("hudSplitBtn");
         this.completionUi = {
           modalEl: document.getElementById("completionModal"),
           badgeEl: document.getElementById("completionBadge"),
@@ -3000,6 +3248,7 @@
       this.restartLevel = this.restartLevel.bind(this);
       this.handleNextLevelClick = this.handleNextLevelClick.bind(this);
       this.handleDualToggleClick = this.handleDualToggleClick.bind(this);
+      this.handleSplitToggleClick = this.handleSplitToggleClick.bind(this);
       this.frame = this.frame.bind(this);
     }
 
@@ -3050,6 +3299,9 @@
       if (this.hudDualBtn) {
         this.hudDualBtn.addEventListener("click", this.handleDualToggleClick);
       }
+      if (this.hudSplitBtn) {
+        this.hudSplitBtn.addEventListener("click", this.handleSplitToggleClick);
+      }
       if (this.completionUi && this.completionUi.restartBtn) {
         this.completionUi.restartBtn.addEventListener("click", this.restartLevel);
       }
@@ -3060,6 +3312,12 @@
         );
       }
       requestAnimationFrame(this.frame);
+    }
+
+    handleSplitToggleClick() {
+      this.particleBeam.setSplitEnabled(!this.particleBeam.splitEnabled);
+      this.updateHudForLevel();
+      this.updateStatusText();
     }
 
     handleDualToggleClick() {
@@ -3089,12 +3347,17 @@
       if (this.hudSubtitleEl) {
         this.hudSubtitleEl.textContent =
           this.level >= 2
-            ? "Phase 11 · Align Beam With Both Target Apertures"
+            ? "Phase 12 · Split Beam Pathways & Dual Targets"
             : "Phase 10 · Expanded Cloud Dock & Storm Clouds";
       }
       if (this.hudDualBtn) {
         this.hudDualBtn.textContent =
           this.level >= 2 ? "Level 1" : "Dual Targets";
+      }
+      if (this.hudSplitBtn) {
+        this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
+          ? "Single Beam"
+          : "Split Beam";
       }
     }
 
@@ -3152,9 +3415,25 @@
       this.playerWinch.reset();
       this.cable.reset();
       this.collimator.setFocus(COLLIMATOR_CONFIG.defaultFocus);
-      this.particleBeam.reset();
+      this.particleBeam.reset(this.level >= 2);
       for (const target of this.targets) {
         target.reset();
+      }
+
+      if (this.pathwayStatsEl) {
+        this.pathwayStatsEl.hidden = !this.particleBeam.splitEnabled;
+        if (this.particleBeam.splitEnabled) {
+          const b1Deg = this.particleBeam.getBeamDegrees();
+          const b2Deg = this.particleBeam.getSecondaryDegrees();
+          const activeLabel = `B${this.particleBeam.activePathway}`;
+          this.pathwayStatsEl.textContent = `B1: ${b1Deg}° · B2: ${b2Deg}° [Active: ${activeLabel}]`;
+        }
+      }
+
+      if (this.hudSplitBtn) {
+        this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
+          ? "Single Beam"
+          : "Split Beam";
       }
 
       if (this.alignmentBannerEl) {
@@ -3171,6 +3450,7 @@
       this.level = 1;
       this.targets = this.buildTargetsForLevel(1);
       this.targetAperture = this.targets[0];
+      this.particleBeam.setSplitEnabled(false);
       this.restartLevel();
       return true;
     }
@@ -3182,6 +3462,7 @@
       this.level = 2;
       this.targets = this.buildTargetsForLevel(2);
       this.targetAperture = this.targets[0];
+      this.particleBeam.setSplitEnabled(true);
       this.restartLevel();
       return true;
     }
@@ -3198,7 +3479,10 @@
     }
 
     handleKeyDown(event) {
-      if (event.code === "Space" && typeof event.preventDefault === "function") {
+      if (
+        (event.code === "Space" || event.code === "Tab") &&
+        typeof event.preventDefault === "function"
+      ) {
         event.preventDefault();
       }
       this.input.onKeyDown(event.code, Boolean(event.repeat));
@@ -3211,13 +3495,21 @@
     handlePointerMove(event) {
       const coords = this.getCanvasCoords(event);
       this.input.onPointerMove(coords.x, coords.y);
-      this.playerWinch.aimAt(coords.x, coords.y);
+      if (this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2) {
+        this.particleBeam.aimSecondaryAt(coords.x, coords.y);
+      } else {
+        this.playerWinch.aimAt(coords.x, coords.y);
+      }
     }
 
     handlePointerDown(event) {
       const coords = this.getCanvasCoords(event);
       this.input.onPointerDown(coords.x, coords.y, event.button || 0);
-      this.playerWinch.aimAt(coords.x, coords.y);
+      if (this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2) {
+        this.particleBeam.aimSecondaryAt(coords.x, coords.y);
+      } else {
+        this.playerWinch.aimAt(coords.x, coords.y);
+      }
     }
 
     handlePointerUp() {
@@ -3233,9 +3525,16 @@
     handleWheel(event) {
       const delta = Math.sign(event.deltaY) * 0.08;
       if (delta !== 0) {
-        this.playerWinch.aimMode = "keyboard";
-        this.playerWinch.setAimAngle(this.playerWinch.aimAngle + delta);
-        this.playerWinch.spoolAngle += delta * 2.4;
+        if (this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2) {
+          this.particleBeam.pathwayBMode = "keyboard";
+          this.particleBeam.setSecondaryAngle(
+            this.particleBeam.pathwayBAngle + delta
+          );
+        } else {
+          this.playerWinch.aimMode = "keyboard";
+          this.playerWinch.setAimAngle(this.playerWinch.aimAngle + delta);
+          this.playerWinch.spoolAngle += delta * 2.4;
+        }
       }
     }
 
@@ -3322,6 +3621,22 @@
         });
       }
 
+      if (this.pathwayStatsEl) {
+        this.pathwayStatsEl.hidden = !this.particleBeam.splitEnabled;
+        if (this.particleBeam.splitEnabled) {
+          const b1Deg = this.particleBeam.getBeamDegrees();
+          const b2Deg = this.particleBeam.getSecondaryDegrees();
+          const activeLabel = `B${this.particleBeam.activePathway}`;
+          this.pathwayStatsEl.textContent = `B1: ${b1Deg}° · B2: ${b2Deg}° [Active: ${activeLabel}]`;
+        }
+      }
+
+      if (this.hudSplitBtn) {
+        this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
+          ? "Single Beam"
+          : "Split Beam";
+      }
+
       if (this.alignmentBannerEl) {
         this.alignmentBannerEl.hidden = !allLocked || this.levelCompleted;
         if (allLocked && this.alignmentDetailEl) {
@@ -3366,7 +3681,10 @@
       }
 
       this.levelElapsed += dt;
-      this.playerWinch.update(dt, this.input);
+      const allowWinchAim = !(
+        this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2
+      );
+      this.playerWinch.update(dt, this.input, allowWinchAim);
       const pulseFired = this.input.pulseQueued;
       this.cable.update(dt, this.input);
       this.collimator.update(dt, this.input);

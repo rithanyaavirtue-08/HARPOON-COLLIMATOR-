@@ -24,6 +24,9 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span id="canvasStatus">Align Beam to Target</span>
           </div>
+          <button id="hudSplitBtn" class="hud-btn" type="button" title="Toggle Split Beam Pathways (G)">
+            Split Beam
+          </button>
           <button id="hudDualBtn" class="hud-btn" type="button" title="Switch to Dual Target System (Level 2)">
             Dual Targets
           </button>
@@ -40,6 +43,7 @@
             <div id="collimatorFill" class="collimator-fill"></div>
           </div>
           <div id="collimatorStats" class="collimator-stats">Spread 12.0° · Focus 15%</div>
+          <div id="pathwayStats" class="pathway-stats" hidden>B1: 45° · B2: 69° [Active: B1]</div>
         </div>
         <div id="targetProgressPanel" class="target-panel" aria-label="Target Alignment Progress">
           <div class="collimator-row">
@@ -113,7 +117,8 @@
       <span><kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> Move</span>
       <span><kbd>W</kbd>/<kbd>S</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Q</kbd>/<kbd>E</kbd> or <strong>Mouse</strong> Aim</span>
       <span><kbd>N</kbd> Narrow · <kbd>M</kbd> Widen · <kbd>V</kbd> Wide/Narrow</span>
-      <span><kbd>Z</kbd>/<kbd>C</kbd> Trim · <kbd>B</kbd> Beam</span>
+      <span><kbd>G</kbd> Split Beam · <kbd>1</kbd>/<kbd>2</kbd> or <kbd>Tab</kbd> Select Beam · <kbd>J</kbd>/<kbd>L</kbd> Beam 2</span>
+      <span><kbd>Z</kbd>/<kbd>C</kbd> Trim · <kbd>B</kbd> Toggle</span>
       <span><kbd>R</kbd> / <strong>L-Click</strong> Reel · <kbd>F</kbd> / <strong>R-Click</strong> Slacken · <kbd>Space</kbd> Pulse</span>
     </footer>
   </main>

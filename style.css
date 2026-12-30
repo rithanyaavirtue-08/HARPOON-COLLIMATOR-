@@ -177,6 +177,19 @@ body {
   color: rgba(228, 244, 255, 0.86);
 }
 
+.pathway-stats {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #ffd98a;
+}
+
+.pathway-stats[hidden] {
+  display: none;
+}
+
 .target-panel {
   min-width: 220px;
   background: rgba(9, 24, 44, 0.58);

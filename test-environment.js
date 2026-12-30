@@ -108,8 +108,9 @@ function testHtmlAndCssLinks() {
   assert.match(html, /targetProgressPanel/, "HTML should include separate target progress panel");
   assert.match(html, /target1Row/, "HTML should include Target 1 progress row");
   assert.match(html, /target2Row/, "HTML should include Target 2 progress row");
-  assert.match(html, /hudDualBtn/, "HTML should include Dual Targets button");
-  assert.match(css, /\.target-panel/, "CSS should style .target-panel");
+  assert.match(html, /hudSplitBtn/, "HTML should include Split Beam button");
+  assert.match(html, /pathwayStats/, "HTML should include pathway angle telemetry");
+  assert.match(css, /\.pathway-stats/, "CSS should style .pathway-stats");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
@@ -898,6 +899,132 @@ function testDualTargetSystem() {
   delete global.window;
 }
 
+function testSplitBeamPathways() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const pathwayStatsEl = { hidden: true, textContent: "" };
+  const hudSplitBtn = { textContent: "" };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.pathwayStatsEl = pathwayStatsEl;
+  game.hudSplitBtn = hudSplitBtn;
+  game.handleResize();
+
+  // Level 1 starts with 1 beam pathway
+  assert.equal(game.particleBeam.splitEnabled, false);
+  assert.equal(game.particleBeam.getPathways().length, 1);
+  assert.equal(pathwayStatsEl.hidden, true);
+
+  // Toggle Split Beam with KeyG -> 2 separate beam pathways
+  game.input.onKeyDown("KeyG", false);
+  game.update(1 / 60);
+  assert.equal(game.particleBeam.splitEnabled, true);
+  assert.equal(game.particleBeam.getPathways().length, 2);
+  assert.equal(pathwayStatsEl.hidden, false);
+  assert.match(pathwayStatsEl.textContent, /B1: \d+° · B2: \d+° \[Active: B1\]/);
+  assert.equal(hudSplitBtn.textContent, "Single Beam");
+
+  const b1Start = game.particleBeam.angle;
+  const b2Start = game.particleBeam.pathwayBAngle;
+  assert.ok(
+    Math.abs(b2Start - b1Start) > 0.2,
+    "Two beam pathways should start at distinct angles"
+  );
+
+  // Adjust Pathway 1 via KeyW -> Pathway 1 changes, Pathway 2 stays steady
+  game.input.onKeyDown("KeyW");
+  for (let i = 0; i < 15; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyW");
+  assert.ok(game.particleBeam.angle < b1Start, "KeyW should rotate Pathway 1");
+  assert.equal(
+    game.particleBeam.pathwayBAngle,
+    b2Start,
+    "Adjusting Pathway 1 should not disturb Pathway 2"
+  );
+
+  // Adjust Pathway 2 via KeyJ -> Pathway 2 changes, Pathway 1 stays steady
+  const b1Locked = game.particleBeam.angle;
+  game.input.onKeyDown("KeyJ");
+  for (let i = 0; i < 15; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyJ");
+  assert.ok(
+    game.particleBeam.pathwayBAngle < b2Start,
+    "KeyJ should rotate Pathway 2 CCW"
+  );
+  assert.equal(
+    game.particleBeam.angle,
+    b1Locked,
+    "Adjusting Pathway 2 should not disturb Pathway 1"
+  );
+
+  // Switch active pathway to 2 via Digit2 and aim Pathway 2 via mouse/KeyS
+  game.input.onKeyDown("Digit2", false);
+  game.update(1 / 60);
+  assert.equal(game.particleBeam.activePathway, 2);
+
+  const b2BeforeActiveSteer = game.particleBeam.pathwayBAngle;
+  game.input.onKeyDown("KeyS");
+  for (let i = 0; i < 15; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyS");
+  assert.ok(
+    game.particleBeam.pathwayBAngle > b2BeforeActiveSteer,
+    "KeyS should rotate Pathway 2 when B2 is active"
+  );
+  assert.equal(
+    game.particleBeam.angle,
+    b1Locked,
+    "Pathway 1 should hold position while steering active Pathway 2"
+  );
+
+  // Simultaneous dual-target alignment in Level 2 using both pathways
+  game.handleDualToggleClick();
+  assert.equal(game.level, 2);
+  assert.equal(game.particleBeam.splitEnabled, true);
+  game.collimator.setFocus(0.96);
+
+  const t1Pos = game.targets[0].getPosition();
+  const t2Pos = game.targets[1].getPosition();
+
+  // Point Pathway 1 at Target 1 and Pathway 2 at Target 2 simultaneously
+  game.playerWinch.aimAt(t1Pos.x, t1Pos.y);
+  game.particleBeam.aimSecondaryAt(t2Pos.x, t2Pos.y);
+
+  for (let i = 0; i < 45; i++) {
+    const p1 = game.targets[0].getPosition();
+    const p2 = game.targets[1].getPosition();
+    game.playerWinch.aimAt(p1.x, p1.y);
+    game.particleBeam.aimSecondaryAt(p2.x, p2.y);
+    game.update(1 / 60);
+  }
+
+  assert.equal(game.targets[0].lastEvaluation.status, "ALIGNED");
+  assert.equal(game.targets[0].lastEvaluation.pathwayId, 1);
+  assert.equal(game.targets[1].lastEvaluation.status, "ALIGNED");
+  assert.equal(game.targets[1].lastEvaluation.pathwayId, 2);
+  assert.equal(game.targets[0].isLocked, true);
+  assert.equal(game.targets[1].isLocked, true);
+  assert.equal(game.levelCompleted, true);
+
+  game.draw();
+  assert.ok(ctx.counts.stroke > 0);
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -946,8 +1073,9 @@ function run() {
   testLevel1Phase9Improvements();
   testPhase10CloudEnvironment();
   testDualTargetSystem();
+  testSplitBeamPathways();
   testFullGameRenderLoop();
-  console.log("All Phase 11 Dual Target System & Level 1 tests passed (14/14 suites).");
+  console.log("All Phase 12 Split Beam Pathway & Level 1 tests passed (15/15 suites).");
 }
 
 run();
