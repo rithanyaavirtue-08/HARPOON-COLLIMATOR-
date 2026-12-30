@@ -105,7 +105,7 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 9/, "HTML HUD should reflect Phase 9");
+  assert.match(html, /Phase 10/, "HTML HUD should reflect Phase 10");
   assert.match(html, /completionModal/, "HTML should include level completion screen");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
@@ -733,6 +733,55 @@ function testLevel1Phase9Improvements() {
   delete global.window;
 }
 
+function testPhase10CloudEnvironment() {
+  const sky = new SkyBackground(1280, 720);
+  const dock = new CloudDockEnvironment(1280, 720);
+
+  // Verify bigger Cloud Dock span & additional floating platforms
+  const bounds = dock.getPlayableBounds();
+  assert.ok(
+    bounds.maxX - bounds.minX > 950,
+    "Bigger Cloud Dock should span across most of the 1280px viewport"
+  );
+  assert.equal(dock.platforms.length, 3, "Main 3 Level 1 dock piers should remain intact");
+  assert.ok(
+    dock.floatingPlatforms.length >= 4,
+    "Cloud Dock should include additional floating sky platforms"
+  );
+  assert.equal(
+    dock.getAllPlatforms().length,
+    dock.platforms.length + dock.floatingPlatforms.length
+  );
+
+  // Floating platforms should gently bob on update
+  const initialFloatY = dock.floatingPlatforms.map((p) => p.y);
+  dock.update(0.75);
+  const floatMoved = dock.floatingPlatforms.some(
+    (p, idx) => Math.abs(p.y - initialFloatY[idx]) > 0.01
+  );
+  assert.ok(floatMoved, "Floating platforms should bob over time");
+
+  // Storm clouds should exist, drift, and produce lightning flashes
+  assert.equal(sky.stormClouds.length, SKY_CONFIG.stormCloudCount);
+  const initialStormX = sky.stormClouds.map((s) => s.x);
+  sky.stormClouds[0].flashTimer = 0.05;
+  sky.update(0.1);
+  assert.ok(
+    sky.stormClouds[0].x > initialStormX[0],
+    "Storm clouds should drift across the sky"
+  );
+  assert.ok(
+    sky.stormClouds[0].flashIntensity > 0.5,
+    "Storm clouds should trigger lightning flash illumination"
+  );
+
+  // Verify rendering with storm clouds and floating platforms
+  const ctx = createMockContext();
+  sky.drawBackdrop(ctx);
+  dock.draw(ctx);
+  assert.ok(ctx.counts.arc > 0 && ctx.counts.stroke > 0);
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -779,8 +828,9 @@ function run() {
   testTargetApertureAlignment();
   testLevelCompletionRestartAndLevel2();
   testLevel1Phase9Improvements();
+  testPhase10CloudEnvironment();
   testFullGameRenderLoop();
-  console.log("All Phase 9 Level 1 improvement tests passed (12/12 suites).");
+  console.log("All Phase 10 Cloud Environment & Level 1 tests passed (13/13 suites).");
 }
 
 run();

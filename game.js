@@ -3,14 +3,15 @@
 
   const SKY_CONFIG = {
     gradientStops: [
-      { offset: 0.0, color: "#0b2447" },
-      { offset: 0.34, color: "#1d4e89" },
-      { offset: 0.7, color: "#5899d4" },
-      { offset: 0.9, color: "#a5d8f3" },
-      { offset: 1.0, color: "#dcf2fc" }
+      { offset: 0.0, color: "#081b36" },
+      { offset: 0.34, color: "#194377" },
+      { offset: 0.68, color: "#4e8cc7" },
+      { offset: 0.9, color: "#9fd2ef" },
+      { offset: 1.0, color: "#d8effb" }
     ],
-    farCloudCount: 7,
-    foreCloudCount: 5,
+    farCloudCount: 9,
+    foreCloudCount: 7,
+    stormCloudCount: 5,
     minCloudSpeed: 9,
     maxCloudSpeed: 26,
     maxDeltaSeconds: 0.05
@@ -73,9 +74,17 @@
     { cx: 74, cy: 10, r: 18 }
   ];
 
+  const STORM_CLOUD_PUFFS = [
+    { cx: -32, cy: 6, r: 24 },
+    { cx: 0, cy: -4, r: 34 },
+    { cx: 36, cy: -10, r: 38 },
+    { cx: 74, cy: -2, r: 32 },
+    { cx: 104, cy: 8, r: 22 }
+  ];
+
   /**
    * Renders an animated daylight sky background with sun glow, drifting
-   * floating clouds, and a subtle optical reference grid.
+   * floating clouds, storm clouds with lightning, and a subtle optical grid.
    */
   class SkyBackground {
     constructor(width, height) {
@@ -84,18 +93,8 @@
       this.elapsed = 0;
       this.farClouds = [];
       this.foreClouds = [];
+      this.stormClouds = [];
       this.populateClouds();
-    }
-
-    reset() {
-      this.enabled = true;
-      this.deflectionOffset = 0;
-      this.spawnTimer = 0;
-      this.ringTimer = 0;
-      this.surge = 0;
-      this.particles = [];
-      this.nozzleRings = [];
-      this.seedInitialParticles();
     }
 
     resize(width, height) {
@@ -104,22 +103,60 @@
       this.width = width;
       this.height = height;
 
-      if (this.farClouds.length === 0 && this.foreClouds.length === 0) {
+      if (
+        this.farClouds.length === 0 &&
+        this.foreClouds.length === 0 &&
+        this.stormClouds.length === 0
+      ) {
         this.populateClouds();
         return;
       }
 
       const scaleX = width / prevWidth;
       const scaleY = height / prevHeight;
-      for (const cloud of [...this.farClouds, ...this.foreClouds]) {
+      for (const cloud of [
+        ...this.farClouds,
+        ...this.foreClouds,
+        ...this.stormClouds
+      ]) {
         cloud.x *= scaleX;
         cloud.y *= scaleY;
       }
     }
 
     populateClouds() {
-      this.farClouds = this.buildCloudLayer(SKY_CONFIG.farCloudCount, 0.12, 0.44, 0.65, 0.8, 0.3, 0.25);
-      this.foreClouds = this.buildCloudLayer(SKY_CONFIG.foreCloudCount, 0.68, 0.9, 1.0, 0.9, 0.48, 0.28);
+      this.farClouds = this.buildCloudLayer(SKY_CONFIG.farCloudCount, 0.1, 0.44, 0.65, 0.85, 0.3, 0.25);
+      this.foreClouds = this.buildCloudLayer(SKY_CONFIG.foreCloudCount, 0.72, 0.92, 1.0, 0.95, 0.45, 0.28);
+      this.stormClouds = this.buildStormCloudLayer(SKY_CONFIG.stormCloudCount);
+    }
+
+    buildStormCloudLayer(count) {
+      const layer = [];
+      for (let i = 0; i < count; i++) {
+        const storm = this.createStormCloud(true, i);
+        storm.x = ((i + 0.3) / count) * this.width;
+        layer.push(storm);
+      }
+      return layer;
+    }
+
+    createStormCloud(initial = false, index = 0) {
+      const scale = 0.9 + Math.random() * 0.65;
+      const width = 180 * scale;
+      const isUpper = index % 2 === 0;
+      return {
+        x: initial ? Math.random() * this.width : -width - Math.random() * 140,
+        y: this.height * (isUpper ? 0.15 + Math.random() * 0.14 : 0.74 + Math.random() * 0.12),
+        scale,
+        width,
+        speed: 11 + Math.random() * 12,
+        opacity: 0.72 + Math.random() * 0.18,
+        bobPhase: Math.random() * Math.PI * 2,
+        flashTimer: 1.5 + Math.random() * 4.0,
+        flashIntensity: 0,
+        boltSeed: Math.random(),
+        isUpper
+      };
     }
 
     buildCloudLayer(count, minYRatio, maxYRatio, minScale, scaleSpan, minOpacity, opacitySpan) {
@@ -174,6 +211,26 @@
       this.elapsed += dt;
       this.updateLayer(this.farClouds, dt);
       this.updateLayer(this.foreClouds, dt);
+      this.updateStormClouds(dt);
+    }
+
+    updateStormClouds(dt) {
+      for (let i = 0; i < this.stormClouds.length; i++) {
+        const storm = this.stormClouds[i];
+        storm.x += storm.speed * dt;
+        if (storm.x - storm.width > this.width + 120) {
+          Object.assign(storm, this.createStormCloud(false, i));
+        }
+
+        storm.flashTimer -= dt;
+        if (storm.flashTimer <= 0) {
+          storm.flashIntensity = 1;
+          storm.flashTimer = 3.2 + Math.random() * 4.5;
+          storm.boltSeed = Math.random();
+        } else {
+          storm.flashIntensity = Math.max(0, storm.flashIntensity - dt * 3.8);
+        }
+      }
     }
 
     updateLayer(layer, dt) {
@@ -201,6 +258,83 @@
       this.drawSun(ctx);
       this.drawOpticalGrid(ctx);
       this.drawCloudLayer(ctx, this.farClouds);
+      this.drawStormClouds(ctx);
+    }
+
+    drawStormClouds(ctx) {
+      for (const storm of this.stormClouds) {
+        const bobY = Math.sin(this.elapsed * 0.55 + storm.bobPhase) * 5;
+        const x = storm.x;
+        const y = storm.y + bobY;
+        const s = storm.scale;
+
+        // Dark underbelly shadow puff layer
+        drawCloudCluster(
+          ctx,
+          x,
+          y + 8 * s,
+          s,
+          `rgba(29, 43, 68, ${storm.opacity.toFixed(2)})`,
+          STORM_CLOUD_PUFFS
+        );
+        // Upper slate storm body
+        drawCloudCluster(
+          ctx,
+          x - 4 * s,
+          y,
+          s * 0.96,
+          `rgba(54, 76, 108, ${(storm.opacity * 0.92).toFixed(2)})`,
+          STORM_CLOUD_PUFFS
+        );
+
+        // Subtle rain streaks beneath storm cloud
+        ctx.save();
+        ctx.strokeStyle = "rgba(176, 214, 246, 0.22)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        for (let r = 0; r < 5; r++) {
+          const rx = x + (-20 + r * 24) * s;
+          const ry = y + 26 * s + ((this.elapsed * 65 + r * 11) % 18);
+          ctx.moveTo(rx, ry);
+          ctx.lineTo(rx - 4 * s, ry + 14 * s);
+        }
+        ctx.stroke();
+
+        // Internal lightning flash & crisp bolt
+        if (storm.flashIntensity > 0.05) {
+          const glow = ctx.createRadialGradient(
+            x + 32 * s,
+            y + 6 * s,
+            4,
+            x + 32 * s,
+            y + 6 * s,
+            85 * s
+          );
+          glow.addColorStop(
+            0,
+            `rgba(184, 232, 255, ${(storm.flashIntensity * 0.65).toFixed(2)})`
+          );
+          glow.addColorStop(1, "rgba(140, 200, 255, 0)");
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(x + 32 * s, y + 6 * s, 85 * s, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (storm.flashIntensity > 0.35) {
+            const bx = x + (16 + storm.boltSeed * 42) * s;
+            const by = y + 18 * s;
+            ctx.strokeStyle = `rgba(235, 248, 255, ${storm.flashIntensity.toFixed(2)})`;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(bx, by);
+            ctx.lineTo(bx - 10 * s, by + 22 * s);
+            ctx.lineTo(bx + 4 * s, by + 24 * s);
+            ctx.lineTo(bx - 8 * s, by + 48 * s);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
     }
 
     drawForegroundClouds(ctx) {
@@ -307,17 +441,6 @@
       this.mistPuffs = [];
       this.mistTimer = 0;
       this.updateDimensions(width, height);
-    }
-
-    reset() {
-      this.enabled = true;
-      this.deflectionOffset = 0;
-      this.spawnTimer = 0;
-      this.ringTimer = 0;
-      this.surge = 0;
-      this.particles = [];
-      this.nozzleRings = [];
-      this.seedInitialParticles();
     }
 
     resize(width, height) {
@@ -495,8 +618,8 @@
   }
 
   /**
-   * Builds and renders the Cloud Dock platforms, buoyant cloud cushions,
-   * and suspension sky bridges for Level 1 Phase 2.
+   * Builds and renders the expanded Cloud Dock environment, floating platforms,
+   * buoyant cloud cushions, and suspension sky bridges.
    */
   class CloudDockEnvironment {
     constructor(width, height) {
@@ -504,19 +627,9 @@
       this.height = height;
       this.elapsed = 0;
       this.platforms = [];
+      this.floatingPlatforms = [];
       this.bridges = [];
       this.layout();
-    }
-
-    reset() {
-      this.enabled = true;
-      this.deflectionOffset = 0;
-      this.spawnTimer = 0;
-      this.ringTimer = 0;
-      this.surge = 0;
-      this.particles = [];
-      this.nozzleRings = [];
-      this.seedInitialParticles();
     }
 
     resize(width, height) {
@@ -533,11 +646,11 @@
         {
           id: "launch-pier",
           label: "DOCK A · EMITTER PIER",
-          xRatio: 0.19,
+          xRatio: 0.14,
           yRatio: 0.67,
-          widthRatio: 0.21,
+          widthRatio: 0.22,
           minWidth: 84,
-          maxWidth: 265,
+          maxWidth: 285,
           bobAmp: 5,
           bobPhase: 0.2,
           hasTower: true,
@@ -548,9 +661,9 @@
           label: "DOCK B · RELAY DECK",
           xRatio: 0.5,
           yRatio: 0.58,
-          widthRatio: 0.19,
-          minWidth: 80,
-          maxWidth: 245,
+          widthRatio: 0.21,
+          minWidth: 82,
+          maxWidth: 265,
           bobAmp: 6.5,
           bobPhase: 1.9,
           hasTower: false,
@@ -559,11 +672,11 @@
         {
           id: "receiver-pier",
           label: "DOCK C · COLLIMATOR PIER",
-          xRatio: 0.81,
+          xRatio: 0.86,
           yRatio: 0.64,
-          widthRatio: 0.21,
+          widthRatio: 0.22,
           minWidth: 84,
-          maxWidth: 265,
+          maxWidth: 285,
           bobAmp: 5.5,
           bobPhase: 3.4,
           hasTower: true,
@@ -587,10 +700,85 @@
         };
       });
 
-      this.bridges = [
-        { fromIndex: 0, toIndex: 1, sag: 28, plankCount: 11 },
-        { fromIndex: 1, toIndex: 2, sag: 26, plankCount: 11 }
+      const floatingSpecs = [
+        {
+          id: "upper-observatory",
+          label: "SKY FLOAT · NORTH OBSERVATORY",
+          xRatio: 0.28,
+          yRatio: 0.26,
+          widthRatio: 0.13,
+          minWidth: 68,
+          maxWidth: 165,
+          bobAmp: 7,
+          bobPhase: 0.9,
+          hasTower: false,
+          beaconColor: "#89f0ff"
+        },
+        {
+          id: "storm-watch-float",
+          label: "SKY FLOAT · STORM WATCH",
+          xRatio: 0.72,
+          yRatio: 0.23,
+          widthRatio: 0.13,
+          minWidth: 68,
+          maxWidth: 165,
+          bobAmp: 8,
+          bobPhase: 2.6,
+          hasTower: true,
+          beaconColor: "#ffd86b"
+        },
+        {
+          id: "lower-west-float",
+          label: "SUB-DOCK · WEST BUOY",
+          xRatio: 0.33,
+          yRatio: 0.82,
+          widthRatio: 0.12,
+          minWidth: 64,
+          maxWidth: 150,
+          bobAmp: 5.5,
+          bobPhase: 1.4,
+          hasTower: false,
+          beaconColor: "#5ef2c8"
+        },
+        {
+          id: "lower-east-float",
+          label: "SUB-DOCK · EAST BUOY",
+          xRatio: 0.67,
+          yRatio: 0.8,
+          widthRatio: 0.12,
+          minWidth: 64,
+          maxWidth: 150,
+          bobAmp: 6,
+          bobPhase: 3.1,
+          hasTower: false,
+          beaconColor: "#75d7ff"
+        }
       ];
+
+      this.floatingPlatforms = floatingSpecs.map((spec) => {
+        const platWidth = Math.max(
+          spec.minWidth,
+          Math.min(spec.maxWidth, w * spec.widthRatio)
+        );
+        const platHeight = Math.max(18, Math.min(24, h * 0.028));
+        return {
+          ...spec,
+          cx: w * spec.xRatio,
+          baseY: h * spec.yRatio,
+          y: h * spec.yRatio,
+          width: platWidth,
+          height: platHeight
+        };
+      });
+
+      this.bridges = [
+        { fromIndex: 0, toIndex: 1, sag: 30, plankCount: 13 },
+        { fromIndex: 1, toIndex: 2, sag: 28, plankCount: 13 }
+      ];
+    }
+
+    getAllPlatforms() {
+      return [...this.platforms, ...this.floatingPlatforms];
     }
 
     getPlayableBounds() {
@@ -678,7 +866,7 @@
 
     update(dt) {
       this.elapsed += dt;
-      for (const platform of this.platforms) {
+      for (const platform of [...this.platforms, ...this.floatingPlatforms]) {
         platform.y =
           platform.baseY +
           Math.sin(this.elapsed * 1.15 + platform.bobPhase) * platform.bobAmp;
@@ -686,6 +874,9 @@
     }
 
     draw(ctx) {
+      for (const floating of this.floatingPlatforms) {
+        this.drawPlatform(ctx, floating);
+      }
       for (const bridge of this.bridges) {
         this.drawSkyBridge(ctx, bridge);
       }
@@ -2793,7 +2984,7 @@
         this.hudSubtitleEl.textContent =
           this.level >= 2
             ? "Sky Relay Challenge · Tighter Collimation Required"
-            : "Phase 9 · Refined Winch, Cable & Beam Effects";
+            : "Phase 10 · Expanded Cloud Dock & Storm Clouds";
       }
     }
 
