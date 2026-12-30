@@ -888,6 +888,8 @@
 
   const WINCH_CONFIG = {
     moveSpeed: 260,
+    accel: 1900,
+    decel: 2200,
     rotateSpeed: 1.85,
     minAimAngle: -Math.PI + 0.04,
     maxAimAngle: -0.04,
@@ -908,24 +910,29 @@
       this.slope = 0;
       this.zoneLabel = "DOCK A · EMITTER PIER";
       this.vx = 0;
+      this.carriageTilt = 0;
       this.facing = 1;
       this.aimAngle = -Math.PI / 4;
       this.aimMode = "keyboard";
       this.spoolAngle = 0;
+      this.spoolVelocity = 0;
       this.wheelAngle = 0;
       this.walkPhase = 0;
       this.elapsed = 0;
       this.reeling = false;
+      this.payingOut = false;
       this.syncPositionToDock();
     }
 
     reset() {
       this.progress = 0.08;
       this.vx = 0;
+      this.carriageTilt = 0;
       this.facing = 1;
       this.aimAngle = -Math.PI / 4;
       this.aimMode = "keyboard";
       this.spoolAngle = 0;
+      this.spoolVelocity = 0;
       this.wheelAngle = 0;
       this.walkPhase = 0;
       this.reeling = false;
@@ -989,7 +996,24 @@
         (input.isRotateCWPressed() ? 1 : 0) -
         (input.isRotateCCWPressed() ? 1 : 0);
 
-      this.vx = moveAxis * WINCH_CONFIG.moveSpeed;
+      const targetVx = moveAxis * WINCH_CONFIG.moveSpeed;
+      if (moveAxis !== 0) {
+        const dv = targetVx - this.vx;
+        const maxStep = WINCH_CONFIG.accel * dt;
+        this.vx += Math.abs(dv) <= maxStep ? dv : Math.sign(dv) * maxStep;
+      } else if (Math.abs(this.vx) > 0.5) {
+        const decelStep = WINCH_CONFIG.decel * dt;
+        if (Math.abs(this.vx) <= decelStep) {
+          this.vx = 0;
+        } else {
+          this.vx -= Math.sign(this.vx) * decelStep;
+        }
+      } else {
+        this.vx = 0;
+      }
+
+      const targetTilt = (this.vx / WINCH_CONFIG.moveSpeed) * 0.045;
+      this.carriageTilt += (targetTilt - this.carriageTilt) * Math.min(1, dt * 10);
 
       const bounds = this.dock.getPlayableBounds();
       const span = Math.max(1, bounds.maxX - bounds.minX);
@@ -1003,6 +1027,9 @@
         this.progress = (this.x - bounds.minX) / span;
         this.wheelAngle += deltaX / WINCH_CONFIG.wheelRadius;
         this.walkPhase += Math.abs(deltaX) * 0.14;
+        if (deltaX === 0) {
+          this.vx = 0;
+        }
         if (moveAxis !== 0) {
           this.facing = moveAxis;
         }
@@ -1029,10 +1056,16 @@
       this.reeling = input.isReelInPressed();
       this.payingOut = input.isSlackenPressed();
       if (this.reeling) {
-        this.spoolAngle -= 5.8 * dt;
+        this.spoolVelocity = -6.2;
       } else if (this.payingOut) {
-        this.spoolAngle += 5.2 * dt;
+        this.spoolVelocity = 5.6;
+      } else {
+        this.spoolVelocity *= Math.pow(0.06, dt);
+        if (Math.abs(this.spoolVelocity) < 0.02) {
+          this.spoolVelocity = 0;
+        }
       }
+      this.spoolAngle += this.spoolVelocity * dt;
     }
 
     draw(ctx, collimator = null) {
@@ -1041,7 +1074,7 @@
 
       ctx.save();
       ctx.translate(this.x, this.y);
-      ctx.rotate(this.slope * 0.65);
+      ctx.rotate(this.slope * 0.65 + this.carriageTilt);
 
       // Draw operator behind/beside the winch carriage
       this.drawPlayerCharacter(ctx);
@@ -1290,8 +1323,9 @@
     defaultSlack: 0.14,
     slackRate: 0.24,
     gravity: 680,
-    damping: 0.96,
-    constraintIterations: 10
+    damping: 0.965,
+    substeps: 2,
+    constraintIterations: 8
   };
 
   /**
@@ -1415,47 +1449,66 @@
       const targetTotalLength = directDist * (1 + this.slack);
       const segLen = targetTotalLength / CABLE_CONFIG.segmentCount;
       const lastIdx = this.nodes.length - 1;
+      const prevStartX = this.nodes[0].x;
+      const prevStartY = this.nodes[0].y;
+      const startMoveX = start.x - prevStartX;
+      const startMoveY = start.y - prevStartY;
 
-      const dtSq = dt * dt;
-      const windAmp = 38 * (0.35 + this.slack * 1.4);
-
-      for (let i = 1; i < lastIdx; i++) {
-        const node = this.nodes[i];
-        const vx = (node.x - node.oldX) * CABLE_CONFIG.damping;
-        const vy = (node.y - node.oldY) * CABLE_CONFIG.damping;
-        node.oldX = node.x;
-        node.oldY = node.y;
-
-        const windForce = Math.sin(this.elapsed * 2.4 + i * 0.45) * windAmp;
-        node.x += vx + windForce * dtSq;
-        node.y += vy + CABLE_CONFIG.gravity * dtSq;
+      // Propagate subtle wave impulse along proximal cable nodes when winch moves
+      for (let i = 1; i < Math.min(6, lastIdx); i++) {
+        const falloff = (6 - i) / 14;
+        this.nodes[i].x += startMoveX * falloff * 0.35;
+        this.nodes[i].y += startMoveY * falloff * 0.35;
       }
 
-      for (let iter = 0; iter < CABLE_CONFIG.constraintIterations; iter++) {
-        this.nodes[0].x = start.x;
-        this.nodes[0].y = start.y;
-        this.nodes[lastIdx].x = end.x;
-        this.nodes[lastIdx].y = end.y;
+      const subDt = dt / CABLE_CONFIG.substeps;
+      const dtSq = subDt * subDt;
+      const tensionRatio = this.getTensionPercent() / 100;
+      const windAmp = 42 * (0.28 + this.slack * 1.45);
+      const effectiveGravity = CABLE_CONFIG.gravity * (1.05 - tensionRatio * 0.28);
 
-        for (let i = 0; i < lastIdx; i++) {
-          const a = this.nodes[i];
-          const b = this.nodes[i + 1];
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const dist = Math.hypot(dx, dy) || 0.0001;
-          const diff = (dist - segLen) / dist;
+      for (let step = 0; step < CABLE_CONFIG.substeps; step++) {
+        for (let i = 1; i < lastIdx; i++) {
+          const node = this.nodes[i];
+          const vx = (node.x - node.oldX) * CABLE_CONFIG.damping;
+          const vy = (node.y - node.oldY) * CABLE_CONFIG.damping;
+          node.oldX = node.x;
+          node.oldY = node.y;
 
-          if (i === 0) {
-            b.x -= dx * diff;
-            b.y -= dy * diff;
-          } else if (i + 1 === lastIdx) {
-            a.x += dx * diff;
-            a.y += dy * diff;
-          } else {
-            a.x += dx * diff * 0.5;
-            a.y += dy * diff * 0.5;
-            b.x -= dx * diff * 0.5;
-            b.y -= dy * diff * 0.5;
+          const windForce =
+            (Math.sin(this.elapsed * 2.4 + i * 0.45) +
+              0.45 * Math.cos(this.elapsed * 1.35 + i * 0.25)) *
+            windAmp;
+          node.x += vx + windForce * dtSq;
+          node.y += vy + effectiveGravity * dtSq;
+        }
+
+        for (let iter = 0; iter < CABLE_CONFIG.constraintIterations; iter++) {
+          this.nodes[0].x = start.x;
+          this.nodes[0].y = start.y;
+          this.nodes[lastIdx].x = end.x;
+          this.nodes[lastIdx].y = end.y;
+
+          for (let i = 0; i < lastIdx; i++) {
+            const a = this.nodes[i];
+            const b = this.nodes[i + 1];
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.hypot(dx, dy) || 0.0001;
+            const diff = (dist - segLen) / dist;
+
+            if (i === 0) {
+              b.x -= dx * diff;
+              b.y -= dy * diff;
+            } else if (i + 1 === lastIdx) {
+              a.x += dx * diff;
+              a.y += dy * diff;
+            } else {
+              a.x += dx * diff * 0.5;
+              a.y += dy * diff * 0.5;
+              b.x -= dx * diff * 0.5;
+              b.y -= dy * diff * 0.5;
+            }
           }
         }
       }
@@ -1724,6 +1777,10 @@
       this.surge = 0;
       this.particles = [];
       this.nozzleRings = [];
+      this.sparks = [];
+      this.impactParticles = [];
+      this.sparkTimer = 0;
+      this.impactTimer = 0;
       this.seedInitialParticles();
     }
 
@@ -1732,9 +1789,13 @@
       this.deflectionOffset = 0;
       this.spawnTimer = 0;
       this.ringTimer = 0;
+      this.sparkTimer = 0;
+      this.impactTimer = 0;
       this.surge = 0;
       this.particles = [];
       this.nozzleRings = [];
+      this.sparks = [];
+      this.impactParticles = [];
       this.seedInitialParticles();
     }
 
@@ -1828,9 +1889,44 @@
 
     triggerSurge() {
       this.surge = 1;
+      const origin = this.playerWinch.getCableOrigin();
+      for (let i = 0; i < 8; i++) {
+        this.spawnSpark(origin, 1.5);
+      }
     }
 
-    update(dt, input) {
+    spawnSpark(origin, speedBoost = 1) {
+      if (this.sparks.length >= 42) return;
+      const spread = 0.55 - this.collimator.focus * 0.25;
+      const angle = this.angle + (Math.random() - 0.5) * 2 * spread;
+      const speed = (110 + Math.random() * 140) * speedBoost;
+      this.sparks.push({
+        x: origin.x,
+        y: origin.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        radius: 1.2 + Math.random() * 1.4,
+        life: 0,
+        maxLife: 0.28 + Math.random() * 0.22
+      });
+    }
+
+    emitTargetImpact(targetPos) {
+      if (this.impactParticles.length >= 36) return;
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 35 + Math.random() * 65;
+      this.impactParticles.push({
+        x: targetPos.x + Math.cos(angle) * 6,
+        y: targetPos.y + Math.sin(angle) * 6,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        radius: 1.5 + Math.random() * 1.8,
+        life: 0,
+        maxLife: 0.36 + Math.random() * 0.22
+      });
+    }
+
+    update(dt, input, targetAperture = null) {
       this.elapsed += dt;
       this.surge = Math.max(0, this.surge - dt * 1.4);
 
@@ -1870,6 +1966,24 @@
             maxLife: 0.48
           });
         }
+
+        this.sparkTimer += dt;
+        if (this.sparkTimer >= 0.065) {
+          this.sparkTimer = 0;
+          this.spawnSpark(origin);
+        }
+
+        if (
+          targetAperture &&
+          targetAperture.lastEvaluation &&
+          targetAperture.lastEvaluation.isAligned
+        ) {
+          this.impactTimer += dt;
+          if (this.impactTimer >= 0.045) {
+            this.impactTimer = 0;
+            this.emitTargetImpact(targetAperture.getPosition());
+          }
+        }
       }
 
       this.particles = this.particles.filter((p) => {
@@ -1883,6 +1997,21 @@
         ring.life += dt;
         ring.dist += ring.speed * dt;
         return ring.life < ring.maxLife;
+      });
+
+      this.sparks = this.sparks.filter((s) => {
+        s.life += dt;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vy += 120 * dt;
+        return s.life < s.maxLife;
+      });
+
+      this.impactParticles = this.impactParticles.filter((ip) => {
+        ip.life += dt;
+        ip.x += ip.vx * dt;
+        ip.y += ip.vy * dt;
+        return ip.life < ip.maxLife;
       });
     }
 
@@ -2019,10 +2148,11 @@
         }
       }
 
-      // Glowing particles streaming along the beam
+      // Glowing particles streaming along the beam with soft twinkle shimmer
       for (const p of this.particles) {
         const progress = p.life / p.maxLife;
-        const alpha = (1 - progress) * (0.65 + focus * 0.3);
+        const twinkle = 0.78 + Math.sin(this.elapsed * 9 + p.hueShift * 14) * 0.22;
+        const alpha = (1 - progress) * (0.65 + focus * 0.3) * twinkle;
         const r = p.radius * (1 - progress * 0.45);
         const halo = ctx.createRadialGradient(p.x, p.y, 0.4, p.x, p.y, r * 3.2);
         const tint = p.hueShift > 0.45 ? "140, 252, 255" : "130, 255, 224";
@@ -2033,6 +2163,24 @@
         ctx.fillStyle = halo;
         ctx.beginPath();
         ctx.arc(p.x, p.y, r * 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Crisp nozzle emitter sparks
+      for (const s of this.sparks) {
+        const alpha = (1 - s.life / s.maxLife) * 0.88;
+        ctx.fillStyle = `rgba(210, 255, 250, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Target aperture coupling impact sparkles
+      for (const ip of this.impactParticles) {
+        const alpha = (1 - ip.life / ip.maxLife) * 0.92;
+        ctx.fillStyle = `rgba(130, 255, 220, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(ip.x, ip.y, ip.radius, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -2645,7 +2793,7 @@
         this.hudSubtitleEl.textContent =
           this.level >= 2
             ? "Sky Relay Challenge · Tighter Collimation Required"
-            : "Phase 8 · Level 1 Completion & Level 2 Transition";
+            : "Phase 9 · Refined Winch, Cable & Beam Effects";
       }
     }
 
@@ -2868,7 +3016,7 @@
           return;
         }
         this.cable.update(dt, this.input);
-        this.particleBeam.update(dt, this.input);
+        this.particleBeam.update(dt, this.input, this.targetAperture);
         this.targetAperture.update(
           dt,
           this.particleBeam,
@@ -2886,7 +3034,7 @@
       if (pulseFired) {
         this.particleBeam.triggerSurge();
       }
-      this.particleBeam.update(dt, this.input);
+      this.particleBeam.update(dt, this.input, this.targetAperture);
       this.targetAperture.update(
         dt,
         this.particleBeam,

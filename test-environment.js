@@ -105,7 +105,7 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 8/, "HTML HUD should reflect Phase 8");
+  assert.match(html, /Phase 9/, "HTML HUD should reflect Phase 9");
   assert.match(html, /completionModal/, "HTML should include level completion screen");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
@@ -660,6 +660,79 @@ function testLevelCompletionRestartAndLevel2() {
   delete global.window;
 }
 
+function testLevel1Phase9Improvements() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.handleResize();
+
+  // Winch acceleration, carriage tilt, and braking inertia
+  game.input.onKeyDown("KeyD");
+  for (let i = 0; i < 6; i++) {
+    game.update(1 / 60);
+  }
+  const midRampVx = game.playerWinch.vx;
+  assert.ok(midRampVx > 0 && midRampVx < WINCH_CONFIG.moveSpeed);
+  assert.ok(game.playerWinch.carriageTilt > 0);
+  game.input.onKeyUp("KeyD");
+
+  // Releasing key should smoothly coast and brake down to 0
+  game.update(1 / 60);
+  assert.ok(game.playerWinch.vx > 0 && game.playerWinch.vx < midRampVx);
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  assert.equal(game.playerWinch.vx, 0);
+
+  // Spool momentum coasts smoothly after releasing reel button
+  game.input.onKeyDown("KeyR");
+  for (let i = 0; i < 10; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyR");
+  const spoolVelocityAfterRelease = game.playerWinch.spoolVelocity;
+  assert.ok(spoolVelocityAfterRelease < 0);
+  game.update(1 / 60);
+  assert.ok(
+    Math.abs(game.playerWinch.spoolVelocity) <
+      Math.abs(spoolVelocityAfterRelease)
+  );
+
+  // Nozzle sparks & surge sparks + target impact sparkles
+  game.input.onKeyDown("Space", false);
+  game.update(1 / 60);
+  assert.ok(
+    game.particleBeam.sparks.length >= 8,
+    "Pulse surge should emit collimator nozzle sparks"
+  );
+
+  game.input.onKeyDown("KeyN");
+  for (let i = 0; i < 80; i++) {
+    const pos = game.targetAperture.getPosition();
+    game.playerWinch.aimAt(pos.x, pos.y);
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyN");
+  assert.ok(
+    game.particleBeam.impactParticles.length > 0,
+    "Aligned beam should emit target coupling impact sparkles"
+  );
+
+  game.draw();
+  assert.ok(ctx.counts.arc > 0);
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -705,8 +778,9 @@ function run() {
   testCollimatorBeamAdjustment();
   testTargetApertureAlignment();
   testLevelCompletionRestartAndLevel2();
+  testLevel1Phase9Improvements();
   testFullGameRenderLoop();
-  console.log("All Phase 8 level completion tests passed (11/11 suites).");
+  console.log("All Phase 9 Level 1 improvement tests passed (12/12 suites).");
 }
 
 run();
