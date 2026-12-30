@@ -1,0 +1,202 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  SKY_CONFIG,
+  SkyBackground,
+  SkyWhale,
+  CloudDockEnvironment,
+  Game
+} = require("./game.js");
+
+function createMockGradient() {
+  return {
+    stops: [],
+    addColorStop(offset, color) {
+      this.stops.push({ offset, color });
+    }
+  };
+}
+
+function createMockContext() {
+  const counts = {
+    fillRect: 0,
+    fill: 0,
+    stroke: 0,
+    arc: 0,
+    bezierCurveTo: 0,
+    quadraticCurveTo: 0,
+    fillText: 0
+  };
+
+  return {
+    counts,
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    font: "",
+    textAlign: "left",
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    setTransform() {},
+    clearRect() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    rect() {},
+    roundRect() {},
+    ellipse() {},
+    fillRect() {
+      counts.fillRect += 1;
+    },
+    fill() {
+      counts.fill += 1;
+    },
+    stroke() {
+      counts.stroke += 1;
+    },
+    arc() {
+      counts.arc += 1;
+    },
+    bezierCurveTo() {
+      counts.bezierCurveTo += 1;
+    },
+    quadraticCurveTo() {
+      counts.quadraticCurveTo += 1;
+    },
+    fillText() {
+      counts.fillText += 1;
+    },
+    createLinearGradient() {
+      return createMockGradient();
+    },
+    createRadialGradient() {
+      return createMockGradient();
+    }
+  };
+}
+
+function testHtmlAndCssLinks() {
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "style.css"), "utf8");
+
+  assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
+  assert.match(html, /href="style\.css"/, "HTML should link style.css");
+  assert.match(html, /src="game\.js"/, "HTML should load game.js");
+  assert.match(html, /Phase 2/, "HTML HUD should reflect Phase 2");
+  assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
+}
+
+function testSkyAndFloatingClouds() {
+  const sky = new SkyBackground(1280, 720);
+  assert.equal(sky.farClouds.length, SKY_CONFIG.farCloudCount);
+  assert.equal(sky.foreClouds.length, SKY_CONFIG.foreCloudCount);
+
+  const initialFarX = sky.farClouds.map((c) => c.x);
+  sky.update(0.5);
+  sky.farClouds.forEach((cloud, index) => {
+    assert.ok(
+      cloud.x !== initialFarX[index],
+      "Floating clouds should advance on update"
+    );
+    assert.ok(Number.isFinite(cloud.x) && Number.isFinite(cloud.y));
+  });
+
+  sky.resize(800, 600);
+  assert.equal(sky.width, 800);
+  assert.equal(sky.height, 600);
+}
+
+function testSkyWhale() {
+  const whale = new SkyWhale(1280, 720);
+  assert.ok(whale.getBodyLength() > 250, "Sky-whale should be large");
+
+  const startX = whale.x;
+  for (let i = 0; i < 40; i++) {
+    whale.update(0.05);
+  }
+  assert.ok(whale.x > startX, "Sky-whale should glide across the sky");
+  assert.ok(whale.mistPuffs.length > 0, "Sky-whale should emit mist trail puffs");
+
+  // Verify wrap-around beyond viewport right edge
+  whale.x = whale.width + whale.getBodyLength();
+  whale.update(0.05);
+  assert.ok(whale.x < 0, "Sky-whale should wrap back to left edge");
+}
+
+function testCloudDockAndBridges() {
+  const dock = new CloudDockEnvironment(1280, 720);
+  assert.equal(dock.platforms.length, 3, "Cloud Dock should have 3 platforms");
+  assert.equal(dock.bridges.length, 2, "Cloud Dock should have 2 sky bridges");
+
+  // Ensure left-to-right ordering without overlap
+  const [p0, p1, p2] = dock.platforms;
+  assert.ok(p0.cx + p0.width / 2 < p1.cx - p1.width / 2);
+  assert.ok(p1.cx + p1.width / 2 < p2.cx - p2.width / 2);
+
+  const initialY = dock.platforms.map((p) => p.y);
+  dock.update(0.8);
+  const moved = dock.platforms.some((p, idx) => Math.abs(p.y - initialY[idx]) > 0.01);
+  assert.ok(moved, "Cloud Dock platforms should gently float/bob");
+
+  // Test responsive resize (mobile portrait)
+  dock.resize(390, 844);
+  assert.equal(dock.platforms.length, 3);
+  const [m0, m1, m2] = dock.platforms;
+  assert.ok(m0.cx + m0.width / 2 < m1.cx - m1.width / 2);
+  assert.ok(m1.cx + m1.width / 2 < m2.cx - m2.width / 2);
+  for (const p of dock.platforms) {
+    assert.ok(Number.isFinite(p.cx) && Number.isFinite(p.y));
+  }
+}
+
+function testFullGameRenderLoop() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.handleResize();
+
+  assert.equal(mockCanvas.width, 2560);
+  assert.equal(mockCanvas.height, 1440);
+  assert.match(statusEl.textContent, /3 Docks · 2 Bridges · 1280×720/);
+
+  for (let i = 0; i < 120; i++) {
+    game.update(1 / 60);
+    game.draw();
+  }
+
+  assert.ok(ctx.counts.fillRect > 0, "Sky gradient & planks should render");
+  assert.ok(ctx.counts.arc > 0, "Sun, clouds, and lanterns should render");
+  assert.ok(ctx.counts.bezierCurveTo > 0, "Sky-whale body curves should render");
+  assert.ok(ctx.counts.quadraticCurveTo > 0, "Sky bridges & fins should render");
+  assert.ok(ctx.counts.fillText > 0, "Dock labels should render");
+
+  delete global.window;
+}
+
+function run() {
+  testHtmlAndCssLinks();
+  testSkyAndFloatingClouds();
+  testSkyWhale();
+  testCloudDockAndBridges();
+  testFullGameRenderLoop();
+  console.log("All Phase 2 environment tests passed (5/5 suites).");
+}
+
+run();
