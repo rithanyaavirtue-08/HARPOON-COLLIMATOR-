@@ -3851,6 +3851,20 @@
     }
   }
 
+  const PUZZLE_CONFIG = {
+    timeLimits: {
+      1: 60,
+      2: 75,
+      3: 90,
+      4: 90
+    },
+    urgentThresholdSeconds: 15,
+    targetLockPoints: 250,
+    precisionFocusThreshold: 0.85,
+    precisionBonusPoints: 100,
+    timeBonusPerSecond: 15
+  };
+
   const IDLE_INPUT = new InputController();
 
   /**
@@ -3898,12 +3912,19 @@
       this.input = new InputController();
       this.level1Completed = false;
       this.level2Completed = false;
+      this.level3Completed = false;
       this.levelCompleted = false;
+      this.levelFailed = false;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
+      this.timeRemaining = this.getTimeLimitForLevel(this.level);
+      this.score = 0;
+      this.levelScore = 0;
+      this.awardedTargetIds = new Set();
 
       this.collimatorUi = null;
       this.targetProgressUi = null;
+      this.missionUi = null;
       this.visibilityUi = null;
       this.cableUi = null;
       this.alignmentBannerEl = null;
@@ -3913,6 +3934,7 @@
       this.hudRestartBtn = null;
       this.hudDualBtn = null;
       this.hudMovingBtn = null;
+      this.hudPuzzleBtn = null;
       this.hudSplitBtn = null;
       this.hudWinchBtn = null;
       this.pathwayStatsEl = null;
@@ -3927,6 +3949,8 @@
         this.pathwayStatsEl = document.getElementById("pathwayStats");
         this.targetProgressUi = {
           summaryEl: document.getElementById("targetSummary"),
+          completionPctEl: document.getElementById("targetCompletionPct"),
+          completionFillEl: document.getElementById("targetCompletionFill"),
           rows: [
             {
               rowEl: document.getElementById("target1Row"),
@@ -3939,8 +3963,18 @@
               labelEl: document.getElementById("target2Label"),
               pctEl: document.getElementById("target2Pct"),
               fillEl: document.getElementById("target2Fill")
+            },
+            {
+              rowEl: document.getElementById("target3Row"),
+              labelEl: document.getElementById("target3Label"),
+              pctEl: document.getElementById("target3Pct"),
+              fillEl: document.getElementById("target3Fill")
             }
           ]
+        };
+        this.missionUi = {
+          countdownEl: document.getElementById("countdownValue"),
+          scoreEl: document.getElementById("scoreValue")
         };
         this.visibilityUi = {
           warningEl: document.getElementById("visibilityWarning"),
@@ -3961,6 +3995,7 @@
         this.hudRestartBtn = document.getElementById("hudRestartBtn");
         this.hudDualBtn = document.getElementById("hudDualBtn");
         this.hudMovingBtn = document.getElementById("hudMovingBtn");
+        this.hudPuzzleBtn = document.getElementById("hudPuzzleBtn");
         this.hudSplitBtn = document.getElementById("hudSplitBtn");
         this.hudWinchBtn = document.getElementById("hudWinchBtn");
         this.completionUi = {
@@ -3971,6 +4006,7 @@
           angleEl: document.getElementById("statBeamAngle"),
           focusEl: document.getElementById("statFocus"),
           timeEl: document.getElementById("statTime"),
+          scoreEl: document.getElementById("statScore"),
           restartBtn: document.getElementById("restartBtn"),
           nextLevelBtn: document.getElementById("nextLevelBtn")
         };
@@ -3989,6 +4025,7 @@
       this.handleNextLevelClick = this.handleNextLevelClick.bind(this);
       this.handleDualToggleClick = this.handleDualToggleClick.bind(this);
       this.handleMovingToggleClick = this.handleMovingToggleClick.bind(this);
+      this.handlePuzzleToggleClick = this.handlePuzzleToggleClick.bind(this);
       this.handleSplitToggleClick = this.handleSplitToggleClick.bind(this);
       this.handleWinchSwitchClick = this.handleWinchSwitchClick.bind(this);
       this.frame = this.frame.bind(this);
@@ -4034,8 +4071,64 @@
       this.updateStatusText();
     }
 
+    getTimeLimitForLevel(level) {
+      return PUZZLE_CONFIG.timeLimits[level] || 90;
+    }
+
+    getOverallTargetProgressPercent() {
+      if (!this.targets || this.targets.length === 0) return 0;
+      let total = 0;
+      for (const target of this.targets) {
+        total += target.isLocked ? 1 : target.lockProgress;
+      }
+      return Math.round((total / this.targets.length) * 100);
+    }
+
     buildTargetsForLevel(level) {
-      if (level >= 3) {
+      if (level >= 4) {
+        return [
+          new TargetAperture(this.cloudDock, {
+            id: "target-1",
+            label: "PUZZLE 1 · NORTH FLOAT",
+            placement: "northFloat",
+            level: 4,
+            requiredFocus: 0.78,
+            latchOnLock: true,
+            lockHoldSeconds: 10
+          }),
+          new TargetAperture(this.cloudDock, {
+            id: "target-2",
+            label: "PUZZLE 2 · SKY PATROL",
+            placement: "skyPatrol",
+            level: 4,
+            isAirborne: true,
+            moveAmpX: 0.14,
+            moveFreqX: 0.85,
+            moveAmpY: 0.06,
+            moveFreqY: 1.4,
+            phase: 0.2,
+            requiredFocus: 0.8,
+            latchOnLock: true,
+            lockHoldSeconds: 10
+          }),
+          new TargetAperture(this.cloudDock, {
+            id: "target-3",
+            label: "PUZZLE 3 · STORM ORBIT",
+            placement: "stormOrbit",
+            level: 4,
+            isAirborne: true,
+            moveAmpX: 0.11,
+            moveFreqX: 1.0,
+            moveAmpY: 0.08,
+            moveFreqY: 1.9,
+            phase: 0.6,
+            requiredFocus: 0.82,
+            latchOnLock: true,
+            lockHoldSeconds: 10
+          })
+        ];
+      }
+      if (level === 3) {
         return [
           new TargetAperture(this.cloudDock, {
             id: "target-1",
@@ -4116,6 +4209,9 @@
       if (this.hudMovingBtn) {
         this.hudMovingBtn.addEventListener("click", this.handleMovingToggleClick);
       }
+      if (this.hudPuzzleBtn) {
+        this.hudPuzzleBtn.addEventListener("click", this.handlePuzzleToggleClick);
+      }
       if (this.hudSplitBtn) {
         this.hudSplitBtn.addEventListener("click", this.handleSplitToggleClick);
       }
@@ -4154,7 +4250,7 @@
     }
 
     handleMovingToggleClick() {
-      if (this.level < 3) {
+      if (this.level !== 3) {
         this.level1Completed = true;
         this.level2Completed = true;
         this.enterLevel3();
@@ -4163,11 +4259,28 @@
       }
     }
 
+    handlePuzzleToggleClick() {
+      if (this.level < 4) {
+        this.level1Completed = true;
+        this.level2Completed = true;
+        this.level3Completed = true;
+        this.enterLevel4();
+      } else {
+        this.enterLevel1();
+      }
+    }
+
     handleNextLevelClick() {
+      if (this.levelFailed) {
+        this.restartLevel();
+        return;
+      }
       if (this.level === 1 && this.level1Completed) {
         this.enterLevel2();
       } else if (this.level === 2 && this.level2Completed) {
         this.enterLevel3();
+      } else if (this.level === 3 && this.level3Completed) {
+        this.enterLevel4();
       } else {
         this.enterLevel1();
       }
@@ -4176,19 +4289,23 @@
     updateHudForLevel() {
       if (this.hudTitleEl) {
         this.hudTitleEl.textContent =
-          this.level >= 3
-            ? "Level 3: Moving Targets"
-            : this.level === 2
-              ? "Level 2: Dual Target System"
-              : "Level 1: Basic Beam Alignment";
+          this.level >= 4
+            ? "Level 4: Advanced Beam Puzzle"
+            : this.level === 3
+              ? "Level 3: Moving Targets"
+              : this.level === 2
+                ? "Level 2: Dual Target System"
+                : "Level 1: Basic Beam Alignment";
       }
       if (this.hudSubtitleEl) {
         this.hudSubtitleEl.textContent =
-          this.level >= 3
-            ? "Phase 16 · Track Moving Apertures & Time Your Lock"
-            : this.level === 2
-              ? "Phase 15 · Multiple Winches, Dual Targets & Fog"
-              : "Phase 16 · Moving Targets & Timed Beam Tracking";
+          this.level >= 4
+            ? "Phase 18 · 3-Target Beam Puzzle, Countdown & Score"
+            : this.level === 3
+              ? "Phase 16 · Track Moving Apertures & Time Your Lock"
+              : this.level === 2
+                ? "Phase 15 · Multiple Winches, Dual Targets & Fog"
+                : "Phase 18 · Advanced Beam Puzzle, Timer & Score";
       }
       if (this.hudWinchBtn) {
         this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
@@ -4199,7 +4316,11 @@
       }
       if (this.hudMovingBtn) {
         this.hudMovingBtn.textContent =
-          this.level >= 3 ? "Level 1" : "Moving Targets";
+          this.level === 3 ? "Level 1" : "Moving Targets";
+      }
+      if (this.hudPuzzleBtn) {
+        this.hudPuzzleBtn.textContent =
+          this.level >= 4 ? "Level 1" : "Beam Puzzle";
       }
       if (this.hudSplitBtn) {
         this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
@@ -4208,39 +4329,112 @@
       }
     }
 
+    awardTargetLockScore(target) {
+      if (!target || !target.isLocked || this.awardedTargetIds.has(target.id)) {
+        return;
+      }
+      this.awardedTargetIds.add(target.id);
+      let points = PUZZLE_CONFIG.targetLockPoints;
+      const evalWinchId =
+        target.lastEvaluation && target.lastEvaluation.winchId
+          ? target.lastEvaluation.winchId
+          : this.playerWinch.id;
+      const rig =
+        this.winches.find((w) => w.id === evalWinchId) || this.winches[0];
+      if (
+        rig &&
+        rig.collimator.focus >= PUZZLE_CONFIG.precisionFocusThreshold
+      ) {
+        points += PUZZLE_CONFIG.precisionBonusPoints;
+      }
+      this.levelScore += points;
+      this.score += points;
+    }
+
+    failCurrentLevelTimeout() {
+      if (this.levelCompleted || this.levelFailed) return;
+      this.levelFailed = true;
+      this.timeRemaining = 0;
+
+      if (this.completionUi) {
+        if (this.completionUi.badgeEl) {
+          this.completionUi.badgeEl.textContent = "TIME EXPIRED";
+        }
+        if (this.completionUi.titleEl) {
+          this.completionUi.titleEl.textContent = "Countdown Reached 0.0s!";
+        }
+        if (this.completionUi.messageEl) {
+          const pct = this.getOverallTargetProgressPercent();
+          this.completionUi.messageEl.textContent = `Target completion reached ${pct}% before time ran out. Retry to beat the clock.`;
+        }
+        if (this.completionUi.angleEl) {
+          this.completionUi.angleEl.textContent = `${this.particleBeam.getBeamDegrees()}°`;
+        }
+        if (this.completionUi.focusEl) {
+          this.completionUi.focusEl.textContent = `${this.collimator.getFocusPercent()}%`;
+        }
+        if (this.completionUi.timeEl) {
+          this.completionUi.timeEl.textContent = "0.0s";
+        }
+        if (this.completionUi.scoreEl) {
+          this.completionUi.scoreEl.textContent = `${this.score}`;
+        }
+        if (this.completionUi.nextLevelBtn) {
+          this.completionUi.nextLevelBtn.textContent = "Retry Level";
+        }
+        if (this.completionUi.modalEl) {
+          this.completionUi.modalEl.hidden = false;
+        }
+      }
+    }
+
     completeCurrentLevel() {
-      if (this.levelCompleted) return;
+      if (this.levelCompleted || this.levelFailed) return;
       this.levelCompleted = true;
       if (this.level === 1) {
         this.level1Completed = true;
       } else if (this.level === 2) {
         this.level2Completed = true;
+      } else if (this.level === 3) {
+        this.level3Completed = true;
       }
+
+      const timeBonus = Math.round(
+        this.timeRemaining * PUZZLE_CONFIG.timeBonusPerSecond
+      );
+      this.levelScore += timeBonus;
+      this.score += timeBonus;
 
       if (this.completionUi) {
         if (this.completionUi.badgeEl) {
           this.completionUi.badgeEl.textContent =
-            this.level >= 3
-              ? "LEVEL 3 COMPLETE"
-              : this.level === 2
-                ? "LEVEL 2 COMPLETE"
-                : "LEVEL 1 COMPLETE";
+            this.level >= 4
+              ? "PUZZLE COMPLETE"
+              : this.level === 3
+                ? "LEVEL 3 COMPLETE"
+                : this.level === 2
+                  ? "LEVEL 2 COMPLETE"
+                  : "LEVEL 1 COMPLETE";
         }
         if (this.completionUi.titleEl) {
           this.completionUi.titleEl.textContent =
-            this.level >= 3
-              ? "Moving Targets Synchronized!"
-              : this.level === 2
-                ? "Dual Target Alignment Cleared!"
-                : "Basic Beam Alignment Cleared!";
+            this.level >= 4
+              ? "Advanced Beam Puzzle Solved!"
+              : this.level === 3
+                ? "Moving Targets Synchronized!"
+                : this.level === 2
+                  ? "Dual Target Alignment Cleared!"
+                  : "Basic Beam Alignment Cleared!";
         }
         if (this.completionUi.messageEl) {
           this.completionUi.messageEl.textContent =
-            this.level >= 3
-              ? "You tracked and timed both moving sky target apertures cleanly."
-              : this.level === 2
-                ? "Your collimated beam locked cleanly onto both sky target apertures."
-                : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.";
+            this.level >= 4
+              ? "All 3 puzzle apertures synchronized within the countdown timer!"
+              : this.level === 3
+                ? "You tracked and timed both moving sky target apertures cleanly."
+                : this.level === 2
+                  ? "Your collimated beam locked cleanly onto both sky target apertures."
+                  : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.";
         }
         if (this.completionUi.angleEl) {
           this.completionUi.angleEl.textContent = `${this.particleBeam.getBeamDegrees()}°`;
@@ -4251,13 +4445,18 @@
         if (this.completionUi.timeEl) {
           this.completionUi.timeEl.textContent = `${this.levelElapsed.toFixed(1)}s`;
         }
+        if (this.completionUi.scoreEl) {
+          this.completionUi.scoreEl.textContent = `${this.score}`;
+        }
         if (this.completionUi.nextLevelBtn) {
           this.completionUi.nextLevelBtn.textContent =
-            this.level >= 3
+            this.level >= 4
               ? "Play Level 1"
-              : this.level === 2
-                ? "Enter Level 3"
-                : "Enter Level 2";
+              : this.level === 3
+                ? "Enter Level 4"
+                : this.level === 2
+                  ? "Enter Level 3"
+                  : "Enter Level 2";
         }
         if (this.completionUi.modalEl) {
           this.completionUi.modalEl.hidden = false;
@@ -4266,9 +4465,16 @@
     }
 
     restartLevel() {
+      if (!this.levelCompleted) {
+        this.score = Math.max(0, this.score - this.levelScore);
+      }
+      this.levelScore = 0;
+      this.awardedTargetIds.clear();
       this.levelCompleted = false;
+      this.levelFailed = false;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
+      this.timeRemaining = this.getTimeLimitForLevel(this.level);
       this.input.keys.clear();
       this.input.consumeNextLevel();
       this.input.consumeRestart();
@@ -4398,6 +4604,20 @@
       }
       this.level = 3;
       this.targets = this.buildTargetsForLevel(3);
+      this.targetAperture = this.targets[0];
+      for (const rig of this.winches) {
+        rig.particleBeam.setSplitEnabled(true);
+      }
+      this.restartLevel();
+      return true;
+    }
+
+    enterLevel4() {
+      if (!this.level3Completed && !this.level2Completed && !this.level1Completed) {
+        return false;
+      }
+      this.level = 4;
+      this.targets = this.buildTargetsForLevel(4);
       this.targetAperture = this.targets[0];
       for (const rig of this.winches) {
         rig.particleBeam.setSplitEnabled(true);
@@ -4541,8 +4761,15 @@
       }
 
       if (this.targetProgressUi) {
+        const overallPct = this.getOverallTargetProgressPercent();
         if (this.targetProgressUi.summaryEl) {
           this.targetProgressUi.summaryEl.textContent = `${lockedCount} / ${totalTargets} LOCKED`;
+        }
+        if (this.targetProgressUi.completionPctEl) {
+          this.targetProgressUi.completionPctEl.textContent = `${overallPct}%`;
+        }
+        if (this.targetProgressUi.completionFillEl) {
+          this.targetProgressUi.completionFillEl.style.width = `${overallPct}%`;
         }
         this.targetProgressUi.rows.forEach((rowUi, idx) => {
           const target = this.targets[idx];
@@ -4561,6 +4788,21 @@
             rowUi.fillEl.style.width = `${pct}%`;
           }
         });
+      }
+
+      if (this.missionUi) {
+        if (this.missionUi.countdownEl) {
+          this.missionUi.countdownEl.textContent = `${Math.max(0, this.timeRemaining).toFixed(1)}s`;
+          if (this.missionUi.countdownEl.classList) {
+            this.missionUi.countdownEl.classList.toggle(
+              "is-urgent",
+              this.timeRemaining <= PUZZLE_CONFIG.urgentThresholdSeconds
+            );
+          }
+        }
+        if (this.missionUi.scoreEl) {
+          this.missionUi.scoreEl.textContent = `${this.score}`;
+        }
       }
 
       if (this.pathwayStatsEl) {
@@ -4667,16 +4909,20 @@
       this.cloudDock.update(dt);
       this.fog.update(dt);
 
-      if (this.levelCompleted) {
+      if (this.levelCompleted || this.levelFailed) {
         if (this.input.consumeRestart()) {
           this.restartLevel();
           return;
         }
         if (this.input.consumeNextLevel()) {
-          if (this.level === 1 && this.level1Completed) {
+          if (this.levelFailed) {
+            this.restartLevel();
+          } else if (this.level === 1 && this.level1Completed) {
             this.enterLevel2();
           } else if (this.level === 2 && this.level2Completed) {
             this.enterLevel3();
+          } else if (this.level === 3 && this.level3Completed) {
+            this.enterLevel4();
           } else {
             this.enterLevel1();
           }
@@ -4697,6 +4943,7 @@
       }
 
       this.levelElapsed += dt;
+      this.timeRemaining = Math.max(0, this.timeRemaining - dt);
       if (this.input.consumeWinchSwitch()) {
         this.setActiveWinch((this.activeWinchIndex + 1) % this.winches.length);
       }
@@ -4734,7 +4981,11 @@
 
       const beamEntries = this.getBeamEntries();
       for (const target of this.targets) {
+        const wasLocked = target.isLocked;
         target.update(dt, beamEntries);
+        if (!wasLocked && target.isLocked) {
+          this.awardTargetLockScore(target);
+        }
       }
 
       const allLocked =
@@ -4746,6 +4997,9 @@
         }
       } else {
         this.completionHoldTimer = Math.max(0, this.completionHoldTimer - dt * 2);
+        if (this.timeRemaining <= 0) {
+          this.failCurrentLevelTimeout();
+        }
       }
 
       this.updateStatusText();
@@ -4809,6 +5063,7 @@
       BEAM_CONFIG,
       TARGET_CONFIG,
       FOG_CONFIG,
+      PUZZLE_CONFIG,
       SkyBackground,
       SkyWhale,
       CloudDockEnvironment,

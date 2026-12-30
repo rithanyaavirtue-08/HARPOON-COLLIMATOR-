@@ -16,7 +16,19 @@
         <div class="hud-card">
           <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
           <h1 id="hudTitle" class="hud-title">Level 1: Basic Beam Alignment</h1>
-          <p id="hudSubtitle" class="hud-subtitle">Phase 16 · Moving Targets &amp; Timed Beam Tracking</p>
+          <p id="hudSubtitle" class="hud-subtitle">Phase 18 · Advanced Beam Puzzle, Timer &amp; Score</p>
+        </div>
+
+        <div id="missionStatsCard" class="mission-stats" aria-label="Mission Timer and Score">
+          <div class="mission-stat-item">
+            <span class="mission-stat-label">TIME LEFT</span>
+            <strong id="countdownValue" class="mission-stat-value">60.0s</strong>
+          </div>
+          <div class="mission-stat-divider" aria-hidden="true"></div>
+          <div class="mission-stat-item">
+            <span class="mission-stat-label">SCORE</span>
+            <strong id="scoreValue" class="mission-stat-value is-score">0</strong>
+          </div>
         </div>
 
         <div id="visibilityWarning" class="visibility-warning" role="alert" hidden>
@@ -52,6 +64,9 @@
           <button id="hudMovingBtn" class="hud-btn" type="button" title="Switch to Moving Targets (Level 3)">
             Moving Targets
           </button>
+          <button id="hudPuzzleBtn" class="hud-btn" type="button" title="Switch to Advanced Beam Puzzle (Level 4)">
+            Beam Puzzle
+          </button>
           <button id="hudRestartBtn" class="hud-btn" type="button" title="Restart current level">
             Restart
           </button>
@@ -72,6 +87,15 @@
             <span class="collimator-label">TARGET PROGRESS</span>
             <span id="targetSummary" class="target-summary">0 / 1 LOCKED</span>
           </div>
+          <div class="overall-progress-row">
+            <div class="target-row-head">
+              <span>Completion</span>
+              <span id="targetCompletionPct">0%</span>
+            </div>
+            <div class="collimator-bar" role="presentation">
+              <div id="targetCompletionFill" class="target-fill"></div>
+            </div>
+          </div>
           <div id="target1Row" class="target-progress-row">
             <div class="target-row-head">
               <span id="target1Label">Target 1</span>
@@ -88,6 +112,15 @@
             </div>
             <div class="collimator-bar" role="presentation">
               <div id="target2Fill" class="target-fill"></div>
+            </div>
+          </div>
+          <div id="target3Row" class="target-progress-row" hidden>
+            <div class="target-row-head">
+              <span id="target3Label">Target 3</span>
+              <span id="target3Pct">0%</span>
+            </div>
+            <div class="collimator-bar" role="presentation">
+              <div id="target3Fill" class="target-fill"></div>
             </div>
           </div>
         </div>
@@ -130,6 +163,10 @@
           <div class="stat-box">
             <span class="stat-label">CLEAR TIME</span>
             <strong id="statTime" class="stat-value">0.0s</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">SCORE</span>
+            <strong id="statScore" class="stat-value">0</strong>
           </div>
         </div>
 

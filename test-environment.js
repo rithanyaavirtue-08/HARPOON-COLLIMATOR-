@@ -11,6 +11,7 @@ const {
   BEAM_CONFIG,
   TARGET_CONFIG,
   FOG_CONFIG,
+  PUZZLE_CONFIG,
   SkyBackground,
   SkyWhale,
   CloudDockEnvironment,
@@ -110,8 +111,11 @@ function testHtmlAndCssLinks() {
   assert.match(html, /targetProgressPanel/, "HTML should include separate target progress panel");
   assert.match(html, /target1Row/, "HTML should include Target 1 progress row");
   assert.match(html, /target2Row/, "HTML should include Target 2 progress row");
-  assert.match(html, /hudMovingBtn/, "HTML should include Moving Targets button");
-  assert.match(html, /Moving Targets/);
+  assert.match(html, /countdownValue/, "HTML should include countdown timer");
+  assert.match(html, /scoreValue/, "HTML should include score counter");
+  assert.match(html, /targetCompletionPct/, "HTML should include overall target completion progress");
+  assert.match(html, /hudPuzzleBtn/, "HTML should include Beam Puzzle button");
+  assert.match(css, /\.mission-stats/, "CSS should style .mission-stats");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
@@ -1412,6 +1416,130 @@ function testMovingTargetsAndTiming() {
   delete global.window;
 }
 
+function testPhase18AdvancedPuzzleTimerAndScore() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const missionUi = {
+    countdownEl: { textContent: "", classList: { toggle() {} } },
+    scoreEl: { textContent: "" }
+  };
+  const targetProgressUi = {
+    summaryEl: { textContent: "" },
+    completionPctEl: { textContent: "" },
+    completionFillEl: { style: { width: "0%" } },
+    rows: [
+      { rowEl: { hidden: false }, labelEl: { textContent: "" }, pctEl: { textContent: "" }, fillEl: { style: { width: "0%" } } },
+      { rowEl: { hidden: true }, labelEl: { textContent: "" }, pctEl: { textContent: "" }, fillEl: { style: { width: "0%" } } },
+      { rowEl: { hidden: true }, labelEl: { textContent: "" }, pctEl: { textContent: "" }, fillEl: { style: { width: "0%" } } }
+    ]
+  };
+  const completionUi = {
+    modalEl: { hidden: true },
+    badgeEl: { textContent: "" },
+    titleEl: { textContent: "" },
+    messageEl: { textContent: "" },
+    angleEl: { textContent: "" },
+    focusEl: { textContent: "" },
+    timeEl: { textContent: "" },
+    scoreEl: { textContent: "" },
+    nextLevelBtn: { textContent: "" }
+  };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.missionUi = missionUi;
+  game.targetProgressUi = targetProgressUi;
+  game.completionUi = completionUi;
+  game.handleResize();
+
+  // Countdown starts at Level 1 limit and counts down
+  assert.equal(game.timeRemaining, PUZZLE_CONFIG.timeLimits[1]);
+  game.update(1.0);
+  assert.ok(
+    Math.abs(game.timeRemaining - (PUZZLE_CONFIG.timeLimits[1] - 1.0)) < 0.05,
+    "Countdown timer should decrease over time"
+  );
+  assert.match(missionUi.countdownEl.textContent, /59\.0s/);
+
+  // Enter Advanced Beam Puzzle (Level 4)
+  game.handlePuzzleToggleClick();
+  assert.equal(game.level, 4);
+  assert.equal(game.targets.length, 3, "Advanced Beam Puzzle should have 3 targets");
+  assert.equal(game.timeRemaining, PUZZLE_CONFIG.timeLimits[4]);
+  assert.equal(targetProgressUi.rows[2].rowEl.hidden, false);
+  assert.equal(game.getOverallTargetProgressPercent(), 0);
+  assert.equal(targetProgressUi.completionPctEl.textContent, "0%");
+
+  // Lock Target 1 with precision focus -> score increases and completion reaches 33%
+  const w1 = game.winches[0];
+  const w2 = game.winches[1];
+  w1.collimator.setFocus(0.95);
+  w2.collimator.setFocus(0.95);
+
+  const t1 = game.targets[0];
+  const t2 = game.targets[1];
+  const t3 = game.targets[2];
+
+  for (let i = 0; i < 25; i++) {
+    const p1 = t1.getPosition();
+    w1.playerWinch.aimAt(p1.x, p1.y);
+    game.update(1 / 60);
+  }
+  assert.equal(t1.isLocked, true);
+  assert.equal(
+    game.score,
+    PUZZLE_CONFIG.targetLockPoints + PUZZLE_CONFIG.precisionBonusPoints,
+    "Locking Target 1 with precision focus should award 350 points"
+  );
+  assert.ok(game.getOverallTargetProgressPercent() >= 33);
+  assert.equal(targetProgressUi.summaryEl.textContent, "1 / 3 LOCKED");
+
+  // Lock Targets 2 & 3 simultaneously using W1 (B1) -> T2 and W2 (B1) -> T3
+  for (let i = 0; i < 60; i++) {
+    const p2 = t2.getPosition();
+    const p3 = t3.getPosition();
+    w1.playerWinch.aimAt(p2.x, p2.y);
+    w2.playerWinch.aimAt(p3.x, p3.y);
+    game.update(1 / 60);
+  }
+  assert.equal(t2.isLocked, true);
+  assert.equal(t3.isLocked, true);
+  assert.equal(game.getOverallTargetProgressPercent(), 100);
+  assert.equal(targetProgressUi.completionPctEl.textContent, "100%");
+  assert.equal(targetProgressUi.completionFillEl.style.width, "100%");
+  assert.equal(game.levelCompleted, true, "Locking all 3 targets should solve Level 4 puzzle");
+  assert.equal(completionUi.badgeEl.textContent, "PUZZLE COMPLETE");
+  assert.ok(
+    game.score > (PUZZLE_CONFIG.targetLockPoints + PUZZLE_CONFIG.precisionBonusPoints) * 3,
+    "Total score should include lock bonuses plus remaining-time bonus"
+  );
+
+  // Test timeout handling when countdown hits 0 before completion
+  game.restartLevel();
+  assert.equal(game.levelFailed, false);
+  game.timeRemaining = 0.25;
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  assert.equal(game.levelFailed, true, "Expiring countdown should trigger timeout state");
+  assert.equal(completionUi.badgeEl.textContent, "TIME EXPIRED");
+  assert.equal(completionUi.modalEl.hidden, false);
+
+  game.restartLevel();
+  assert.equal(game.levelFailed, false);
+  assert.equal(game.timeRemaining, PUZZLE_CONFIG.timeLimits[4]);
+
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -1465,8 +1593,9 @@ function run() {
   testCableTensionSnapAndReset();
   testMultipleWinchesAndControls();
   testMovingTargetsAndTiming();
+  testPhase18AdvancedPuzzleTimerAndScore();
   testFullGameRenderLoop();
-  console.log("All Phase 16 Moving Targets tests passed (19/19 suites).");
+  console.log("All Phase 18 Advanced Beam Puzzle tests passed (20/20 suites).");
 }
 
 run();
