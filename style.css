@@ -177,6 +177,46 @@ body {
   color: rgba(228, 244, 255, 0.86);
 }
 
+.target-panel {
+  min-width: 220px;
+  background: rgba(9, 24, 44, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  padding: 9px 13px;
+  backdrop-filter: blur(10px);
+}
+
+.target-summary {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #7cd4ff;
+}
+
+.target-progress-row {
+  margin-top: 6px;
+}
+
+.target-progress-row[hidden] {
+  display: none;
+}
+
+.target-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  color: rgba(230, 245, 255, 0.9);
+  margin-bottom: 3px;
+}
+
+.target-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #5be4ff, #4ef0a8);
+  transition: width 80ms linear;
+}
+
 .alignment-banner {
   position: absolute;
   top: 24px;

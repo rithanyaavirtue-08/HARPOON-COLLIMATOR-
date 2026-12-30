@@ -105,8 +105,11 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 10/, "HTML HUD should reflect Phase 10");
-  assert.match(html, /completionModal/, "HTML should include level completion screen");
+  assert.match(html, /targetProgressPanel/, "HTML should include separate target progress panel");
+  assert.match(html, /target1Row/, "HTML should include Target 1 progress row");
+  assert.match(html, /target2Row/, "HTML should include Target 2 progress row");
+  assert.match(html, /hudDualBtn/, "HTML should include Dual Targets button");
+  assert.match(css, /\.target-panel/, "CSS should style .target-panel");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
@@ -782,6 +785,119 @@ function testPhase10CloudEnvironment() {
   assert.ok(ctx.counts.arc > 0 && ctx.counts.stroke > 0);
 }
 
+function testDualTargetSystem() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const targetProgressUi = {
+    summaryEl: { textContent: "" },
+    rows: [
+      {
+        rowEl: { hidden: false },
+        labelEl: { textContent: "" },
+        pctEl: { textContent: "" },
+        fillEl: { style: { width: "0%" } }
+      },
+      {
+        rowEl: { hidden: true },
+        labelEl: { textContent: "" },
+        pctEl: { textContent: "" },
+        fillEl: { style: { width: "0%" } }
+      }
+    ]
+  };
+  const completionUi = {
+    modalEl: { hidden: true },
+    badgeEl: { textContent: "" },
+    titleEl: { textContent: "" },
+    messageEl: { textContent: "" },
+    angleEl: { textContent: "" },
+    focusEl: { textContent: "" },
+    timeEl: { textContent: "" },
+    nextLevelBtn: { textContent: "" }
+  };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.targetProgressUi = targetProgressUi;
+  game.completionUi = completionUi;
+  game.handleResize();
+
+  // Level 1 has 1 target, row 2 hidden
+  assert.equal(game.targets.length, 1);
+  assert.equal(targetProgressUi.rows[1].rowEl.hidden, true);
+  assert.equal(targetProgressUi.summaryEl.textContent, "0 / 1 LOCKED");
+
+  // Enter Dual Target System (Level 2) via Dual button handler
+  game.handleDualToggleClick();
+  assert.equal(game.level, 2);
+  assert.equal(game.targets.length, 2, "Level 2 should have two target apertures");
+  assert.equal(targetProgressUi.rows[0].rowEl.hidden, false);
+  assert.equal(targetProgressUi.rows[1].rowEl.hidden, false);
+  assert.equal(targetProgressUi.summaryEl.textContent, "0 / 2 LOCKED");
+
+  // Confirm two targets are in clearly distinct positions
+  const t1 = game.targets[0];
+  const t2 = game.targets[1];
+  const p1 = t1.getPosition();
+  const p2 = t2.getPosition();
+  assert.ok(
+    Math.hypot(p2.x - p1.x, p2.y - p1.y) > 180,
+    "Two target apertures should be in different positions"
+  );
+
+  // Align narrow beam with Target 1 only -> Target 1 locks while Target 2 stays 0%
+  game.collimator.setFocus(0.95);
+  for (let i = 0; i < 30; i++) {
+    const pos1 = t1.getPosition();
+    game.playerWinch.aimAt(pos1.x, pos1.y);
+    game.update(1 / 60);
+  }
+
+  assert.equal(t1.isLocked, true, "Target 1 should lock when aligned");
+  assert.equal(t2.isLocked, false, "Target 2 should remain unlocked while aiming at Target 1");
+  assert.equal(t2.getProgressPercent(), 0);
+  assert.equal(targetProgressUi.summaryEl.textContent, "1 / 2 LOCKED");
+  assert.equal(targetProgressUi.rows[0].pctEl.textContent, "LOCKED");
+  assert.equal(targetProgressUi.rows[1].pctEl.textContent, "0%");
+  assert.equal(game.levelCompleted, false, "Level 2 should not complete until both targets lock");
+
+  // Re-aim beam to Target 2 -> Target 1 stays latched while Target 2 charges & locks
+  for (let i = 0; i < 10; i++) {
+    const pos2 = t2.getPosition();
+    game.playerWinch.aimAt(pos2.x, pos2.y);
+    game.update(1 / 60);
+  }
+  assert.equal(t1.isLocked, true, "Target 1 should stay latched");
+  assert.ok(
+    t2.getProgressPercent() > 0 && t2.getProgressPercent() <= 100,
+    "Target 2 should show independent charging progress"
+  );
+
+  for (let i = 0; i < 55; i++) {
+    const pos2 = t2.getPosition();
+    game.playerWinch.aimAt(pos2.x, pos2.y);
+    game.update(1 / 60);
+  }
+  assert.equal(t1.isLocked, true);
+  assert.equal(t2.isLocked, true, "Target 2 should lock when aligned");
+  assert.equal(targetProgressUi.summaryEl.textContent, "2 / 2 LOCKED");
+  assert.equal(targetProgressUi.rows[1].pctEl.textContent, "LOCKED");
+  assert.equal(game.levelCompleted, true, "Level 2 should complete once both targets lock");
+  assert.equal(completionUi.modalEl.hidden, false);
+  assert.equal(completionUi.badgeEl.textContent, "LEVEL 2 COMPLETE");
+
+  game.draw();
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -829,8 +945,9 @@ function run() {
   testLevelCompletionRestartAndLevel2();
   testLevel1Phase9Improvements();
   testPhase10CloudEnvironment();
+  testDualTargetSystem();
   testFullGameRenderLoop();
-  console.log("All Phase 10 Cloud Environment & Level 1 tests passed (13/13 suites).");
+  console.log("All Phase 11 Dual Target System & Level 1 tests passed (14/14 suites).");
 }
 
 run();

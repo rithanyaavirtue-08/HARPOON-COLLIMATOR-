@@ -2164,15 +2164,17 @@
           this.spawnSpark(origin);
         }
 
-        if (
-          targetAperture &&
-          targetAperture.lastEvaluation &&
-          targetAperture.lastEvaluation.isAligned
-        ) {
-          this.impactTimer += dt;
-          if (this.impactTimer >= 0.045) {
-            this.impactTimer = 0;
-            this.emitTargetImpact(targetAperture.getPosition());
+        for (const target of Array.isArray(targetAperture)
+          ? targetAperture
+          : targetAperture
+            ? [targetAperture]
+            : []) {
+          if (target.lastEvaluation && target.lastEvaluation.isAligned) {
+            this.impactTimer += dt;
+            if (this.impactTimer >= 0.045) {
+              this.impactTimer = 0;
+              this.emitTargetImpact(target.getPosition());
+            }
           }
         }
       }
@@ -2382,24 +2384,34 @@
   const TARGET_CONFIG = {
     pylonHeight: 108,
     level2PylonHeight: 168,
+    floatPylonHeight: 68,
     apertureRadius: 24,
     alignTolerancePx: 18,
-    level2AlignTolerancePx: 14,
+    level2AlignTolerancePx: 15,
     requiredFocus: 0.65,
-    level2RequiredFocus: 0.75,
+    level2RequiredFocus: 0.72,
     lockChargeRate: 5.5,
     lockDecayRate: 3.5,
     completionHoldSeconds: 0.45
   };
 
   /**
-   * Optical target aperture mounted on Dock C (Level 1) or Dock B Sky Relay (Level 2)
-   * that evaluates whether the player's particle beam is aimed and collimated.
+   * Optical target aperture mounted on Cloud Dock structures that evaluates
+   * whether the player's particle beam is aimed and collimated narrowly enough.
    */
   class TargetAperture {
-    constructor(dock, level = 1) {
+    constructor(dock, config = 1) {
       this.dock = dock;
-      this.level = level;
+      const opts =
+        typeof config === "number" ? { level: config } : config || {};
+      this.id = opts.id || "target-1";
+      this.level = opts.level || 1;
+      this.placement =
+        opts.placement || (this.level >= 2 ? "dockBRelay" : "dockC");
+      this.label =
+        opts.label ||
+        (this.level >= 2 ? "SKY RELAY TARGET" : "TARGET APERTURE");
+      this.latchOnLock = Boolean(opts.latchOnLock);
       this.elapsed = 0;
       this.lockProgress = 0;
       this.isLocked = false;
@@ -2415,6 +2427,8 @@
 
     setLevel(level) {
       this.level = level;
+      this.placement = level >= 2 ? "dockBRelay" : "dockC";
+      this.label = level >= 2 ? "SKY RELAY TARGET" : "TARGET APERTURE";
       this.reset();
     }
 
@@ -2431,6 +2445,10 @@
       };
     }
 
+    getProgressPercent() {
+      return Math.round(this.lockProgress * 100);
+    }
+
     getRequiredFocus() {
       return this.level >= 2
         ? TARGET_CONFIG.level2RequiredFocus
@@ -2444,7 +2462,25 @@
     }
 
     getPosition() {
-      if (this.level >= 2) {
+      if (this.placement === "northFloat") {
+        const northFloat =
+          this.dock.floatingPlatforms[0] || this.dock.platforms[0];
+        if (!northFloat) {
+          return {
+            x: this.dock.width * 0.28,
+            y: this.dock.height * 0.16,
+            baseY: this.dock.height * 0.26
+          };
+        }
+        const bob = Math.cos(this.elapsed * 1.15) * 8;
+        return {
+          x: northFloat.cx,
+          y: northFloat.y - TARGET_CONFIG.floatPylonHeight + bob,
+          baseY: northFloat.y
+        };
+      }
+
+      if (this.placement === "dockBRelay" || this.level >= 2) {
         const relay =
           this.dock.platforms[1] ||
           this.dock.platforms[this.dock.platforms.length - 1];
@@ -2571,6 +2607,11 @@
       this.elapsed += dt;
       this.lastEvaluation = this.evaluateAlignment(beam, origin);
 
+      if (this.latchOnLock && this.isLocked) {
+        this.lockProgress = 1;
+        return;
+      }
+
       if (this.lastEvaluation.isAligned) {
         this.lockProgress = Math.min(
           1,
@@ -2688,16 +2729,17 @@
         ctx.stroke();
       }
 
-      // Label above target aperture
+      // Label above target aperture with separate progress
+      const pct = this.getProgressPercent();
       ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
       ctx.fillStyle = this.isLocked ? "#9affdf" : "rgba(232, 246, 255, 0.9)";
       ctx.textAlign = "center";
       ctx.fillText(
         this.isLocked
-          ? "TARGET LOCKED"
-          : this.level >= 2
-            ? "SKY RELAY TARGET"
-            : "TARGET APERTURE",
+          ? `${this.label} · LOCKED`
+          : pct > 0
+            ? `${this.label} · ${pct}%`
+            : this.label,
         pos.x,
         pos.y - radius - 14
       );
@@ -2885,20 +2927,23 @@
         this.height,
         this.collimator
       );
-      this.targetAperture = new TargetAperture(this.cloudDock);
-      this.input = new InputController();
       this.level = 1;
+      this.targets = this.buildTargetsForLevel(this.level);
+      this.targetAperture = this.targets[0];
+      this.input = new InputController();
       this.level1Completed = false;
       this.levelCompleted = false;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
 
       this.collimatorUi = null;
+      this.targetProgressUi = null;
       this.alignmentBannerEl = null;
       this.alignmentDetailEl = null;
       this.hudTitleEl = null;
       this.hudSubtitleEl = null;
       this.hudRestartBtn = null;
+      this.hudDualBtn = null;
       this.completionUi = null;
 
       if (typeof document !== "undefined") {
@@ -2907,11 +2952,29 @@
           fillEl: document.getElementById("collimatorFill"),
           statsEl: document.getElementById("collimatorStats")
         };
+        this.targetProgressUi = {
+          summaryEl: document.getElementById("targetSummary"),
+          rows: [
+            {
+              rowEl: document.getElementById("target1Row"),
+              labelEl: document.getElementById("target1Label"),
+              pctEl: document.getElementById("target1Pct"),
+              fillEl: document.getElementById("target1Fill")
+            },
+            {
+              rowEl: document.getElementById("target2Row"),
+              labelEl: document.getElementById("target2Label"),
+              pctEl: document.getElementById("target2Pct"),
+              fillEl: document.getElementById("target2Fill")
+            }
+          ]
+        };
         this.alignmentBannerEl = document.getElementById("alignmentBanner");
         this.alignmentDetailEl = document.getElementById("alignmentDetail");
         this.hudTitleEl = document.getElementById("hudTitle");
         this.hudSubtitleEl = document.getElementById("hudSubtitle");
         this.hudRestartBtn = document.getElementById("hudRestartBtn");
+        this.hudDualBtn = document.getElementById("hudDualBtn");
         this.completionUi = {
           modalEl: document.getElementById("completionModal"),
           badgeEl: document.getElementById("completionBadge"),
@@ -2936,7 +2999,38 @@
       this.handleWheel = this.handleWheel.bind(this);
       this.restartLevel = this.restartLevel.bind(this);
       this.handleNextLevelClick = this.handleNextLevelClick.bind(this);
+      this.handleDualToggleClick = this.handleDualToggleClick.bind(this);
       this.frame = this.frame.bind(this);
+    }
+
+    buildTargetsForLevel(level) {
+      if (level >= 2) {
+        return [
+          new TargetAperture(this.cloudDock, {
+            id: "target-1",
+            label: "TARGET 1 · SKY RELAY",
+            placement: "dockBRelay",
+            level: 2,
+            latchOnLock: true
+          }),
+          new TargetAperture(this.cloudDock, {
+            id: "target-2",
+            label: "TARGET 2 · NORTH FLOAT",
+            placement: "northFloat",
+            level: 2,
+            latchOnLock: true
+          })
+        ];
+      }
+      return [
+        new TargetAperture(this.cloudDock, {
+          id: "target-1",
+          label: "TARGET APERTURE",
+          placement: "dockC",
+          level: 1,
+          latchOnLock: false
+        })
+      ];
     }
 
     start() {
@@ -2953,6 +3047,9 @@
       if (this.hudRestartBtn) {
         this.hudRestartBtn.addEventListener("click", this.restartLevel);
       }
+      if (this.hudDualBtn) {
+        this.hudDualBtn.addEventListener("click", this.handleDualToggleClick);
+      }
       if (this.completionUi && this.completionUi.restartBtn) {
         this.completionUi.restartBtn.addEventListener("click", this.restartLevel);
       }
@@ -2963,6 +3060,15 @@
         );
       }
       requestAnimationFrame(this.frame);
+    }
+
+    handleDualToggleClick() {
+      if (this.level === 1) {
+        this.level1Completed = true;
+        this.enterLevel2();
+      } else {
+        this.enterLevel1();
+      }
     }
 
     handleNextLevelClick() {
@@ -2977,14 +3083,18 @@
       if (this.hudTitleEl) {
         this.hudTitleEl.textContent =
           this.level >= 2
-            ? "Level 2: Dual-Angle Sky Alignment"
+            ? "Level 2: Dual Target System"
             : "Level 1: Basic Beam Alignment";
       }
       if (this.hudSubtitleEl) {
         this.hudSubtitleEl.textContent =
           this.level >= 2
-            ? "Sky Relay Challenge · Tighter Collimation Required"
+            ? "Phase 11 · Align Beam With Both Target Apertures"
             : "Phase 10 · Expanded Cloud Dock & Storm Clouds";
+      }
+      if (this.hudDualBtn) {
+        this.hudDualBtn.textContent =
+          this.level >= 2 ? "Level 1" : "Dual Targets";
       }
     }
 
@@ -3003,13 +3113,13 @@
         if (this.completionUi.titleEl) {
           this.completionUi.titleEl.textContent =
             this.level >= 2
-              ? "Sky Relay Alignment Cleared!"
+              ? "Dual Target Alignment Cleared!"
               : "Basic Beam Alignment Cleared!";
         }
         if (this.completionUi.messageEl) {
           this.completionUi.messageEl.textContent =
             this.level >= 2
-              ? "Your precision collimated beam locked onto the floating Sky Relay aperture."
+              ? "Your collimated beam locked cleanly onto both sky target apertures."
               : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.";
         }
         if (this.completionUi.angleEl) {
@@ -3043,7 +3153,9 @@
       this.cable.reset();
       this.collimator.setFocus(COLLIMATOR_CONFIG.defaultFocus);
       this.particleBeam.reset();
-      this.targetAperture.reset();
+      for (const target of this.targets) {
+        target.reset();
+      }
 
       if (this.alignmentBannerEl) {
         this.alignmentBannerEl.hidden = true;
@@ -3057,7 +3169,8 @@
 
     enterLevel1() {
       this.level = 1;
-      this.targetAperture.setLevel(1);
+      this.targets = this.buildTargetsForLevel(1);
+      this.targetAperture = this.targets[0];
       this.restartLevel();
       return true;
     }
@@ -3067,7 +3180,8 @@
         return false;
       }
       this.level = 2;
-      this.targetAperture.setLevel(2);
+      this.targets = this.buildTargetsForLevel(2);
+      this.targetAperture = this.targets[0];
       this.restartLevel();
       return true;
     }
@@ -3144,18 +3258,28 @@
     }
 
     updateStatusText() {
-      const targetState = this.targetAperture.lastEvaluation.status;
+      const lockedCount = this.targets.filter((t) => t.isLocked).length;
+      const totalTargets = this.targets.length;
+      const allLocked = totalTargets > 0 && lockedCount === totalTargets;
+      const activeTarget =
+        this.targets.find((t) => !t.isLocked) || this.targets[0];
+      const targetState = activeTarget
+        ? activeTarget.lastEvaluation.status
+        : "ALIGN_AIM";
+
       if (this.statusEl) {
         const beamDeg = this.particleBeam.getBeamDegrees();
         const beamState = this.particleBeam.enabled ? `${beamDeg}°` : "OFF";
         const mode = this.collimator.getModeLabel();
-        const targetText = this.targetAperture.isLocked
+        const targetText = allLocked
           ? "TARGET ALIGNED"
           : targetState === "NEEDS_COLLIMATION"
             ? "NARROW BEAM [N/V]"
             : targetState === "BEAM_OFF"
               ? "BEAM OFF [B]"
-              : "ALIGN TO TARGET";
+              : totalTargets > 1
+                ? `ALIGN TARGETS (${lockedCount}/${totalTargets})`
+                : "ALIGN TO TARGET";
         this.statusEl.textContent = `${targetText} · Beam ${beamState} (${mode})`;
       }
 
@@ -3175,14 +3299,38 @@
         }
       }
 
+      if (this.targetProgressUi) {
+        if (this.targetProgressUi.summaryEl) {
+          this.targetProgressUi.summaryEl.textContent = `${lockedCount} / ${totalTargets} LOCKED`;
+        }
+        this.targetProgressUi.rows.forEach((rowUi, idx) => {
+          const target = this.targets[idx];
+          if (rowUi.rowEl) {
+            rowUi.rowEl.hidden = !target;
+          }
+          if (!target) return;
+          const pct = target.getProgressPercent();
+          if (rowUi.labelEl) {
+            rowUi.labelEl.textContent = `Target ${idx + 1}`;
+          }
+          if (rowUi.pctEl) {
+            rowUi.pctEl.textContent = target.isLocked ? "LOCKED" : `${pct}%`;
+          }
+          if (rowUi.fillEl) {
+            rowUi.fillEl.style.width = `${pct}%`;
+          }
+        });
+      }
+
       if (this.alignmentBannerEl) {
-        this.alignmentBannerEl.hidden =
-          !this.targetAperture.isLocked || this.levelCompleted;
-        if (this.targetAperture.isLocked && this.alignmentDetailEl) {
+        this.alignmentBannerEl.hidden = !allLocked || this.levelCompleted;
+        if (allLocked && this.alignmentDetailEl) {
           const focusPct = this.collimator.getFocusPercent();
           const spreadDeg = this.collimator.getSpreadDegrees();
           const targetName =
-            this.level >= 2 ? "Dock B Sky Relay" : "Dock C Target Aperture";
+            totalTargets > 1
+              ? "both Sky Target Apertures"
+              : "Dock C Target Aperture";
           this.alignmentDetailEl.textContent = `Collimated beam (${spreadDeg}° spread · ${focusPct}% focus) coupled with ${targetName}.`;
         }
       }
@@ -3192,6 +3340,8 @@
       this.sky.update(dt);
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
+
+      const origin = this.playerWinch.getCableOrigin();
 
       if (this.levelCompleted) {
         if (this.input.consumeRestart()) {
@@ -3207,12 +3357,10 @@
           return;
         }
         this.cable.update(dt, this.input);
-        this.particleBeam.update(dt, this.input, this.targetAperture);
-        this.targetAperture.update(
-          dt,
-          this.particleBeam,
-          this.playerWinch.getCableOrigin()
-        );
+        this.particleBeam.update(dt, this.input, this.targets);
+        for (const target of this.targets) {
+          target.update(dt, this.particleBeam, origin);
+        }
         this.updateStatusText();
         return;
       }
@@ -3225,14 +3373,16 @@
       if (pulseFired) {
         this.particleBeam.triggerSurge();
       }
-      this.particleBeam.update(dt, this.input, this.targetAperture);
-      this.targetAperture.update(
-        dt,
-        this.particleBeam,
-        this.playerWinch.getCableOrigin()
-      );
+      this.particleBeam.update(dt, this.input, this.targets);
 
-      if (this.targetAperture.isLocked) {
+      const updatedOrigin = this.playerWinch.getCableOrigin();
+      for (const target of this.targets) {
+        target.update(dt, this.particleBeam, updatedOrigin);
+      }
+
+      const allLocked =
+        this.targets.length > 0 && this.targets.every((t) => t.isLocked);
+      if (allLocked) {
         this.completionHoldTimer += dt;
         if (this.completionHoldTimer >= TARGET_CONFIG.completionHoldSeconds) {
           this.completeCurrentLevel();
@@ -3250,7 +3400,9 @@
       this.skyWhale.draw(this.ctx);
       this.cloudDock.draw(this.ctx);
       this.cable.draw(this.ctx);
-      this.targetAperture.draw(this.ctx);
+      for (const target of this.targets) {
+        target.draw(this.ctx);
+      }
       this.particleBeam.draw(this.ctx);
       this.playerWinch.draw(this.ctx, this.collimator);
       this.sky.drawForegroundClouds(this.ctx);

@@ -24,6 +24,9 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span id="canvasStatus">Align Beam to Target</span>
           </div>
+          <button id="hudDualBtn" class="hud-btn" type="button" title="Switch to Dual Target System (Level 2)">
+            Dual Targets
+          </button>
           <button id="hudRestartBtn" class="hud-btn" type="button" title="Restart current level">
             Restart
           </button>
@@ -37,6 +40,30 @@
             <div id="collimatorFill" class="collimator-fill"></div>
           </div>
           <div id="collimatorStats" class="collimator-stats">Spread 12.0° · Focus 15%</div>
+        </div>
+        <div id="targetProgressPanel" class="target-panel" aria-label="Target Alignment Progress">
+          <div class="collimator-row">
+            <span class="collimator-label">TARGET PROGRESS</span>
+            <span id="targetSummary" class="target-summary">0 / 1 LOCKED</span>
+          </div>
+          <div id="target1Row" class="target-progress-row">
+            <div class="target-row-head">
+              <span id="target1Label">Target 1</span>
+              <span id="target1Pct">0%</span>
+            </div>
+            <div class="collimator-bar" role="presentation">
+              <div id="target1Fill" class="target-fill"></div>
+            </div>
+          </div>
+          <div id="target2Row" class="target-progress-row" hidden>
+            <div class="target-row-head">
+              <span id="target2Label">Target 2</span>
+              <span id="target2Pct">0%</span>
+            </div>
+            <div class="collimator-bar" role="presentation">
+              <div id="target2Fill" class="target-fill"></div>
+            </div>
+          </div>
         </div>
       </div>
     </header>
