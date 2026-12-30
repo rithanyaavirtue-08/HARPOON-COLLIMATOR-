@@ -1518,12 +1518,17 @@
     gravity: 680,
     damping: 0.965,
     substeps: 2,
-    constraintIterations: 8
+    constraintIterations: 8,
+    highTensionThreshold: 80,
+    criticalTensionThreshold: 94,
+    snapOverloadSeconds: 0.75,
+    resetDelaySeconds: 1.35
   };
 
   /**
    * Simulates and renders the dynamic Verlet cable connecting the player's
-   * Harpoon Winch to the Dock C Collimator Anchor.
+   * Harpoon Winch to the Dock C Collimator Anchor, including tension states,
+   * snapping, and reset effects.
    */
   class CableSystem {
     constructor(dock, playerWinch) {
@@ -1533,17 +1538,50 @@
       this.elapsed = 0;
       this.nodes = [];
       this.pulses = [];
+      this.snapSparks = [];
       this.isReeling = false;
       this.isSlackening = false;
+      this.isSnapped = false;
+      this.overloadTimer = 0;
+      this.snapCooldown = 0;
+      this.snapIndex = Math.floor(CABLE_CONFIG.segmentCount / 2);
+      this.reattachFlash = 0;
       this.resetToEndpoints();
     }
 
     reset() {
       this.slack = CABLE_CONFIG.defaultSlack;
       this.pulses = [];
+      this.snapSparks = [];
       this.isReeling = false;
       this.isSlackening = false;
+      this.isSnapped = false;
+      this.overloadTimer = 0;
+      this.snapCooldown = 0;
+      this.reattachFlash = 0;
       this.resetToEndpoints();
+    }
+
+    resetWithEffect() {
+      this.reset();
+      this.reattachFlash = 1;
+      const start = this.playerWinch.getCableOrigin();
+      const end = this.dock.getAnchorPoint();
+      for (const pt of [start, end]) {
+        for (let i = 0; i < 6; i++) {
+          const angle = (i / 6) * Math.PI * 2;
+          this.snapSparks.push({
+            x: pt.x,
+            y: pt.y,
+            vx: Math.cos(angle) * 55,
+            vy: Math.sin(angle) * 55,
+            radius: 2.2,
+            life: 0,
+            maxLife: 0.42,
+            color: "130, 255, 224"
+          });
+        }
+      }
     }
 
     resetToEndpoints() {
@@ -1582,10 +1620,66 @@
     }
 
     getTensionPercent() {
+      if (this.isSnapped) return 0;
       const ratio =
         (this.slack - CABLE_CONFIG.minSlack) /
         (CABLE_CONFIG.maxSlack - CABLE_CONFIG.minSlack);
       return Math.round((1 - Math.max(0, Math.min(1, ratio))) * 100);
+    }
+
+    getTensionState() {
+      if (this.isSnapped) return "SNAPPED";
+      const pct = this.getTensionPercent();
+      if (pct >= CABLE_CONFIG.criticalTensionThreshold) return "CRITICAL";
+      if (pct >= CABLE_CONFIG.highTensionThreshold) return "HIGH";
+      return "NORMAL";
+    }
+
+    isHighTension() {
+      const pct = this.getTensionPercent();
+      return !this.isSnapped && pct >= CABLE_CONFIG.highTensionThreshold;
+    }
+
+    getOverloadPercent() {
+      return Math.min(
+        100,
+        Math.round((this.overloadTimer / CABLE_CONFIG.snapOverloadSeconds) * 100)
+      );
+    }
+
+    snap() {
+      if (this.isSnapped) return;
+      this.isSnapped = true;
+      this.overloadTimer = CABLE_CONFIG.snapOverloadSeconds;
+      this.snapCooldown = CABLE_CONFIG.resetDelaySeconds;
+      this.snapIndex = Math.floor(this.nodes.length / 2);
+      this.pulses = [];
+
+      const breakNode = this.nodes[this.snapIndex] || this.getMidpoint();
+      for (let i = 0; i < 18; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 75 + Math.random() * 145;
+        this.snapSparks.push({
+          x: breakNode.x,
+          y: breakNode.y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 40,
+          radius: 1.8 + Math.random() * 2.2,
+          life: 0,
+          maxLife: 0.45 + Math.random() * 0.3,
+          color: i % 2 === 0 ? "255, 165, 92" : "255, 232, 160"
+        });
+      }
+
+      // Whip broken halves away from break point
+      if (this.nodes[this.snapIndex]) {
+        this.nodes[this.snapIndex].oldX += 14;
+        this.nodes[this.snapIndex].oldY -= 10;
+      }
+      if (this.nodes[this.snapIndex + 1]) {
+        this.nodes[this.snapIndex + 1].oldX -= 14;
+        this.nodes[this.snapIndex + 1].oldY -= 10;
+      }
     }
 
     getCableLength() {
@@ -1623,6 +1717,83 @@
 
     update(dt, input, allowAim = true) {
       this.elapsed += dt;
+      this.reattachFlash = Math.max(0, this.reattachFlash - dt * 1.8);
+
+      if (input.consumeCableReset()) {
+        this.resetWithEffect();
+      }
+
+      this.snapSparks = this.snapSparks.filter((spark) => {
+        spark.life += dt;
+        spark.x += spark.vx * dt;
+        spark.y += spark.vy * dt;
+        spark.vy += 280 * dt;
+        return spark.life < spark.maxLife;
+      });
+
+      const start = this.playerWinch.getCableOrigin();
+      const end = this.dock.getAnchorPoint();
+      const lastIdx = this.nodes.length - 1;
+
+      if (this.isSnapped) {
+        this.isReeling = false;
+        this.isSlackening = false;
+        this.snapCooldown -= dt;
+
+        // Animate both broken cable halves whipping & falling
+        const subDt = dt / CABLE_CONFIG.substeps;
+        const dtSq = subDt * subDt;
+        const directDist = Math.max(24, Math.hypot(end.x - start.x, end.y - start.y));
+        const segLen = (directDist * (1 + this.slack)) / CABLE_CONFIG.segmentCount;
+
+        for (let step = 0; step < CABLE_CONFIG.substeps; step++) {
+          for (let i = 1; i < lastIdx; i++) {
+            const node = this.nodes[i];
+            const vx = (node.x - node.oldX) * 0.94;
+            const vy = (node.y - node.oldY) * 0.94;
+            node.oldX = node.x;
+            node.oldY = node.y;
+            node.x += vx;
+            node.y += vy + CABLE_CONFIG.gravity * 1.15 * dtSq;
+          }
+
+          for (let iter = 0; iter < 5; iter++) {
+            this.nodes[0].x = start.x;
+            this.nodes[0].y = start.y;
+            this.nodes[lastIdx].x = end.x;
+            this.nodes[lastIdx].y = end.y;
+
+            for (let i = 0; i < lastIdx; i++) {
+              if (i === this.snapIndex) continue;
+              const a = this.nodes[i];
+              const b = this.nodes[i + 1];
+              const dx = b.x - a.x;
+              const dy = b.y - a.y;
+              const dist = Math.hypot(dx, dy) || 0.0001;
+              const diff = (dist - segLen) / dist;
+
+              if (i === 0) {
+                b.x -= dx * diff;
+                b.y -= dy * diff;
+              } else if (i + 1 === lastIdx) {
+                a.x += dx * diff;
+                a.y += dy * diff;
+              } else {
+                a.x += dx * diff * 0.5;
+                a.y += dy * diff * 0.5;
+                b.x -= dx * diff * 0.5;
+                b.y -= dy * diff * 0.5;
+              }
+            }
+          }
+        }
+
+        if (this.snapCooldown <= 0) {
+          this.resetWithEffect();
+        }
+        return;
+      }
+
       this.isReeling = input.isReelInPressed();
       this.isSlackening = input.isSlackenPressed();
 
@@ -1636,12 +1807,20 @@
         this.triggerPulse();
       }
 
-      const start = this.playerWinch.getCableOrigin();
-      const end = this.dock.getAnchorPoint();
+      const tensionPct = this.getTensionPercent();
+      if (tensionPct >= CABLE_CONFIG.criticalTensionThreshold && this.isReeling) {
+        this.overloadTimer += dt;
+        if (this.overloadTimer >= CABLE_CONFIG.snapOverloadSeconds) {
+          this.snap();
+          return;
+        }
+      } else {
+        this.overloadTimer = Math.max(0, this.overloadTimer - dt * 1.6);
+      }
+
       const directDist = Math.max(24, Math.hypot(end.x - start.x, end.y - start.y));
       const targetTotalLength = directDist * (1 + this.slack);
       const segLen = targetTotalLength / CABLE_CONFIG.segmentCount;
-      const lastIdx = this.nodes.length - 1;
       const prevStartX = this.nodes[0].x;
       const prevStartY = this.nodes[0].y;
       const startMoveX = start.x - prevStartX;
@@ -1721,11 +1900,12 @@
       if (this.nodes.length < 2) return;
       const anchor = this.dock.getAnchorPoint();
       const tensionPct = this.getTensionPercent();
+      const tensionState = this.getTensionState();
 
       ctx.save();
 
       // Anchor lock glow and brass mooring ring on Dock C
-      const lockRadius = 15 + (tensionPct / 100) * 6;
+      const lockRadius = 15 + (tensionPct / 100) * 6 + this.reattachFlash * 16;
       const anchorGlow = ctx.createRadialGradient(
         anchor.x,
         anchor.y,
@@ -1736,7 +1916,15 @@
       );
       anchorGlow.addColorStop(
         0,
-        this.isReeling ? "rgba(117, 255, 218, 0.9)" : "rgba(117, 215, 255, 0.72)"
+        tensionState === "CRITICAL" || tensionState === "SNAPPED"
+          ? "rgba(255, 118, 118, 0.92)"
+          : tensionState === "HIGH"
+            ? "rgba(255, 209, 102, 0.88)"
+            : this.reattachFlash > 0.1
+              ? "rgba(130, 255, 224, 0.95)"
+              : this.isReeling
+                ? "rgba(117, 255, 218, 0.9)"
+                : "rgba(117, 215, 255, 0.72)"
       );
       anchorGlow.addColorStop(1, "rgba(117, 215, 255, 0)");
       ctx.fillStyle = anchorGlow;
@@ -1744,37 +1932,94 @@
       ctx.arc(anchor.x, anchor.y, lockRadius, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = "#e5b168";
+      ctx.strokeStyle = tensionState === "CRITICAL" ? "#ff8282" : "#e5b168";
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.arc(anchor.x, anchor.y, 7.5, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Cable outer shadow / casing
+      // Draw either intact cable or two whipping snapped halves
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      ctx.strokeStyle = "rgba(18, 36, 56, 0.78)";
-      ctx.lineWidth = 5;
-      this.traceCablePath(ctx);
-      ctx.stroke();
+      if (this.isSnapped) {
+        ctx.strokeStyle = "rgba(18, 36, 56, 0.78)";
+        ctx.lineWidth = 4.6;
+        this.traceNodeSlice(ctx, 0, this.snapIndex);
+        ctx.stroke();
+        this.traceNodeSlice(ctx, this.snapIndex + 1, this.nodes.length - 1);
+        ctx.stroke();
 
-      // Cable metallic core shifting brighter with tension
-      ctx.strokeStyle = this.isReeling
-        ? "#8efce0"
-        : tensionPct > 70
-          ? "#8be4ff"
-          : "#c7dcf0";
-      ctx.lineWidth = 2.4;
-      this.traceCablePath(ctx);
-      ctx.stroke();
+        ctx.strokeStyle = "#ff9070";
+        ctx.lineWidth = 2.2;
+        this.traceNodeSlice(ctx, 0, this.snapIndex);
+        ctx.stroke();
+        this.traceNodeSlice(ctx, this.snapIndex + 1, this.nodes.length - 1);
+        ctx.stroke();
+      } else {
+        // Cable outer shadow / casing
+        ctx.strokeStyle = "rgba(18, 36, 56, 0.78)";
+        ctx.lineWidth = 5;
+        this.traceCablePath(ctx);
+        ctx.stroke();
 
-      // Brass guide clamps along the cable to show movement clearly
-      ctx.fillStyle = "#e0a960";
-      for (let i = 4; i < this.nodes.length - 2; i += 4) {
-        const node = this.nodes[i];
+        // Cable metallic core shifting color with tension & reattach flash
+        ctx.strokeStyle =
+          this.reattachFlash > 0.15
+            ? "#9affdf"
+            : tensionState === "CRITICAL"
+              ? "#ff7676"
+              : tensionState === "HIGH"
+                ? "#ffd166"
+                : this.isReeling
+                  ? "#8efce0"
+                  : tensionPct > 70
+                    ? "#8be4ff"
+                    : "#c7dcf0";
+        ctx.lineWidth = 2.4 + this.reattachFlash * 1.6;
+        this.traceCablePath(ctx);
+        ctx.stroke();
+
+        // Brass guide clamps along the cable to show movement clearly
+        ctx.fillStyle =
+          tensionState === "CRITICAL"
+            ? "#ff8b8b"
+            : tensionState === "HIGH"
+              ? "#ffd166"
+              : "#e0a960";
+        for (let i = 4; i < this.nodes.length - 2; i += 4) {
+          const node = this.nodes[i];
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Snap & reset spark bursts
+      for (const spark of this.snapSparks) {
+        const alpha = (1 - spark.life / spark.maxLife) * 0.95;
+        ctx.fillStyle = `rgba(${spark.color}, ${alpha.toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(node.x, node.y, 2.8, 0, Math.PI * 2);
+        ctx.arc(spark.x, spark.y, spark.radius, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      // On-canvas tension badge near midpoint when tension is elevated or snapped
+      if (this.isSnapped || tensionPct >= CABLE_CONFIG.highTensionThreshold) {
+        const mid = this.getMidpoint();
+        ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = "center";
+        ctx.fillStyle = this.isSnapped
+          ? "#ff9292"
+          : tensionState === "CRITICAL"
+            ? "#ff8b8b"
+            : "#ffe08a";
+        ctx.fillText(
+          this.isSnapped
+            ? "CABLE SNAPPED · RESETTING"
+            : `TENSION ${tensionPct}%`,
+          mid.x,
+          mid.y - 12
+        );
       }
 
       // Traveling tension / alignment pulses
@@ -1803,18 +2048,22 @@
       ctx.restore();
     }
 
-    traceCablePath(ctx) {
+    traceNodeSlice(ctx, startIdx, endIdx) {
+      if (endIdx <= startIdx) return;
       ctx.beginPath();
-      ctx.moveTo(this.nodes[0].x, this.nodes[0].y);
-      for (let i = 1; i < this.nodes.length - 1; i++) {
+      ctx.moveTo(this.nodes[startIdx].x, this.nodes[startIdx].y);
+      for (let i = startIdx + 1; i < endIdx; i++) {
         const curr = this.nodes[i];
         const next = this.nodes[i + 1];
         const midX = (curr.x + next.x) * 0.5;
         const midY = (curr.y + next.y) * 0.5;
         ctx.quadraticCurveTo(curr.x, curr.y, midX, midY);
       }
-      const last = this.nodes[this.nodes.length - 1];
-      ctx.lineTo(last.x, last.y);
+      ctx.lineTo(this.nodes[endIdx].x, this.nodes[endIdx].y);
+    }
+
+    traceCablePath(ctx) {
+      this.traceNodeSlice(ctx, 0, this.nodes.length - 1);
     }
   }
 
@@ -3203,6 +3452,7 @@
       this.beamResetQueued = false;
       this.collimatorToggleQueued = false;
       this.splitToggleQueued = false;
+      this.cableResetQueued = false;
       this.selectedPathwayQueued = null;
       this.nextLevelQueued = false;
       this.restartQueued = false;
@@ -3231,6 +3481,9 @@
       }
       if (code === "KeyG" && !repeat) {
         this.splitToggleQueued = true;
+      }
+      if (code === "KeyT" && !repeat) {
+        this.cableResetQueued = true;
       }
       if (code === "Digit1" && !repeat) {
         this.selectedPathwayQueued = 1;
@@ -3280,6 +3533,12 @@
     consumeSplitToggle() {
       if (!this.splitToggleQueued) return false;
       this.splitToggleQueued = false;
+      return true;
+    }
+
+    consumeCableReset() {
+      if (!this.cableResetQueued) return false;
+      this.cableResetQueued = false;
       return true;
     }
 
@@ -3417,6 +3676,7 @@
       this.collimatorUi = null;
       this.targetProgressUi = null;
       this.visibilityUi = null;
+      this.cableUi = null;
       this.alignmentBannerEl = null;
       this.alignmentDetailEl = null;
       this.hudTitleEl = null;
@@ -3454,6 +3714,14 @@
         this.visibilityUi = {
           warningEl: document.getElementById("visibilityWarning"),
           textEl: document.getElementById("visibilityWarningText")
+        };
+        this.cableUi = {
+          stateBadgeEl: document.getElementById("cableStateBadge"),
+          fillEl: document.getElementById("cableTensionFill"),
+          statsEl: document.getElementById("cableStats"),
+          warningEl: document.getElementById("tensionWarning"),
+          warningBadgeEl: document.getElementById("tensionWarningBadge"),
+          warningTextEl: document.getElementById("tensionWarningText")
         };
         this.alignmentBannerEl = document.getElementById("alignmentBanner");
         this.alignmentDetailEl = document.getElementById("alignmentDetail");
@@ -3586,8 +3854,8 @@
       if (this.hudSubtitleEl) {
         this.hudSubtitleEl.textContent =
           this.level >= 2
-            ? "Phase 13 · Dual Targets, Split Beam & Moving Fog"
-            : "Phase 13 · Moving Fog & Visibility Warning";
+            ? "Phase 14 · Dual Targets, Fog & Cable Tension"
+            : "Phase 14 · Cable Tension, Snap & Reset System";
       }
       if (this.hudDualBtn) {
         this.hudDualBtn.textContent =
@@ -3687,6 +3955,49 @@
         }
         if (this.visibilityUi.textEl && showWarning) {
           this.visibilityUi.textEl.textContent = `Dense moving fog — distant target visibility ${visInfo.percent}%. Move closer or track with beam.`;
+        }
+      }
+
+      if (this.cableUi) {
+        const tensionPct = this.cable.getTensionPercent();
+        const tensionState = this.cable.getTensionState();
+        const cableMeters = Math.round(this.cable.getCableLength() / 12);
+        const isHighOrSnapped =
+          this.cable.isSnapped || this.cable.isHighTension();
+
+        if (this.cableUi.stateBadgeEl) {
+          this.cableUi.stateBadgeEl.textContent = tensionState;
+          this.cableUi.stateBadgeEl.classList.toggle(
+            "is-high",
+            tensionState === "HIGH"
+          );
+          this.cableUi.stateBadgeEl.classList.toggle(
+            "is-critical",
+            tensionState === "CRITICAL" || tensionState === "SNAPPED"
+          );
+        }
+        if (this.cableUi.fillEl) {
+          this.cableUi.fillEl.style.width = `${this.cable.isSnapped ? 100 : tensionPct}%`;
+        }
+        if (this.cableUi.statsEl) {
+          this.cableUi.statsEl.textContent = this.cable.isSnapped
+            ? `Snapped! Resetting in ${Math.max(0, this.cable.snapCooldown).toFixed(1)}s`
+            : `Tension ${tensionPct}% · ${cableMeters}m`;
+        }
+        if (this.cableUi.warningEl) {
+          this.cableUi.warningEl.hidden = !isHighOrSnapped || this.levelCompleted;
+        }
+        if (this.cableUi.warningBadgeEl && isHighOrSnapped) {
+          this.cableUi.warningBadgeEl.textContent = this.cable.isSnapped
+            ? "CABLE SNAPPED"
+            : tensionState === "CRITICAL"
+              ? "CRITICAL CABLE TENSION"
+              : "HIGH CABLE TENSION";
+        }
+        if (this.cableUi.warningTextEl && isHighOrSnapped) {
+          this.cableUi.warningTextEl.textContent = this.cable.isSnapped
+            ? "Cable snapped under overload! Re-coupling automatically or press [T] to reset."
+            : `Tension at ${tensionPct}% — release [R] or slacken with [F] before cable snaps!`;
         }
       }
 
@@ -3903,6 +4214,49 @@
         }
         if (this.visibilityUi.textEl && showWarning) {
           this.visibilityUi.textEl.textContent = `Dense moving fog — distant target visibility ${visInfo.percent}%. Move closer or track with beam.`;
+        }
+      }
+
+      if (this.cableUi) {
+        const tensionPct = this.cable.getTensionPercent();
+        const tensionState = this.cable.getTensionState();
+        const cableMeters = Math.round(this.cable.getCableLength() / 12);
+        const isHighOrSnapped =
+          this.cable.isSnapped || this.cable.isHighTension();
+
+        if (this.cableUi.stateBadgeEl) {
+          this.cableUi.stateBadgeEl.textContent = tensionState;
+          this.cableUi.stateBadgeEl.classList.toggle(
+            "is-high",
+            tensionState === "HIGH"
+          );
+          this.cableUi.stateBadgeEl.classList.toggle(
+            "is-critical",
+            tensionState === "CRITICAL" || tensionState === "SNAPPED"
+          );
+        }
+        if (this.cableUi.fillEl) {
+          this.cableUi.fillEl.style.width = `${this.cable.isSnapped ? 100 : tensionPct}%`;
+        }
+        if (this.cableUi.statsEl) {
+          this.cableUi.statsEl.textContent = this.cable.isSnapped
+            ? `Snapped! Resetting in ${Math.max(0, this.cable.snapCooldown).toFixed(1)}s`
+            : `Tension ${tensionPct}% · ${cableMeters}m`;
+        }
+        if (this.cableUi.warningEl) {
+          this.cableUi.warningEl.hidden = !isHighOrSnapped || this.levelCompleted;
+        }
+        if (this.cableUi.warningBadgeEl && isHighOrSnapped) {
+          this.cableUi.warningBadgeEl.textContent = this.cable.isSnapped
+            ? "CABLE SNAPPED"
+            : tensionState === "CRITICAL"
+              ? "CRITICAL CABLE TENSION"
+              : "HIGH CABLE TENSION";
+        }
+        if (this.cableUi.warningTextEl && isHighOrSnapped) {
+          this.cableUi.warningTextEl.textContent = this.cable.isSnapped
+            ? "Cable snapped under overload! Re-coupling automatically or press [T] to reset."
+            : `Tension at ${tensionPct}% — release [R] or slacken with [F] before cable snaps!`;
         }
       }
 

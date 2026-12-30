@@ -16,13 +16,20 @@
         <div class="hud-card">
           <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
           <h1 id="hudTitle" class="hud-title">Level 1: Basic Beam Alignment</h1>
-          <p id="hudSubtitle" class="hud-subtitle">Phase 13 · Moving Fog &amp; Visibility Warning</p>
+          <p id="hudSubtitle" class="hud-subtitle">Phase 14 · Cable Tension, Snap &amp; Reset System</p>
         </div>
 
         <div id="visibilityWarning" class="visibility-warning" role="alert" hidden>
           <span class="warning-badge">LOW VISIBILITY WARNING</span>
           <p id="visibilityWarningText" class="warning-text">
             Dense moving fog — distant targets obscured (42% visibility).
+          </p>
+        </div>
+
+        <div id="tensionWarning" class="tension-warning" role="alert" hidden>
+          <span id="tensionWarningBadge" class="warning-badge tension-badge">HIGH CABLE TENSION</span>
+          <p id="tensionWarningText" class="warning-text">
+            Tension critical — slacken with [F] / R-Click before cable snaps!
           </p>
         </div>
       </div>
@@ -78,6 +85,16 @@
             </div>
           </div>
         </div>
+        <div id="cablePanel" class="target-panel" aria-label="Cable Tension">
+          <div class="collimator-row">
+            <span class="collimator-label">CABLE TENSION</span>
+            <span id="cableStateBadge" class="cable-state">NORMAL</span>
+          </div>
+          <div class="collimator-bar" role="presentation">
+            <div id="cableTensionFill" class="cable-tension-fill"></div>
+          </div>
+          <div id="cableStats" class="collimator-stats">Tension 69% · Safe</div>
+        </div>
       </div>
     </header>
 
@@ -128,7 +145,7 @@
       <span><kbd>N</kbd> Narrow · <kbd>M</kbd> Widen · <kbd>V</kbd> Wide/Narrow</span>
       <span><kbd>G</kbd> Split Beam · <kbd>1</kbd>/<kbd>2</kbd> or <kbd>Tab</kbd> Select Beam · <kbd>J</kbd>/<kbd>L</kbd> Beam 2</span>
       <span><kbd>Z</kbd>/<kbd>C</kbd> Trim · <kbd>B</kbd> Toggle</span>
-      <span><kbd>R</kbd> / <strong>L-Click</strong> Reel · <kbd>F</kbd> / <strong>R-Click</strong> Slacken · <kbd>Space</kbd> Pulse</span>
+      <span><kbd>R</kbd> / <strong>L-Click</strong> Reel · <kbd>F</kbd> / <strong>R-Click</strong> Slacken · <kbd>T</kbd> Reset Cable · <kbd>Space</kbd> Pulse</span>
     </footer>
   </main>
 </body>

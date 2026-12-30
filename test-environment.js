@@ -110,9 +110,10 @@ function testHtmlAndCssLinks() {
   assert.match(html, /targetProgressPanel/, "HTML should include separate target progress panel");
   assert.match(html, /target1Row/, "HTML should include Target 1 progress row");
   assert.match(html, /target2Row/, "HTML should include Target 2 progress row");
-  assert.match(html, /visibilityWarning/, "HTML should include low visibility warning");
-  assert.match(html, /LOW VISIBILITY WARNING/);
-  assert.match(css, /\.visibility-warning/, "CSS should style .visibility-warning");
+  assert.match(html, /cablePanel/, "HTML should include cable tension panel");
+  assert.match(html, /cableTensionFill/, "HTML should include cable tension bar");
+  assert.match(html, /tensionWarning/, "HTML should include high cable tension warning");
+  assert.match(css, /\.cable-tension-fill/, "CSS should style .cable-tension-fill");
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
@@ -1111,6 +1112,85 @@ function testMovingFogAndVisibilityWarning() {
   delete global.window;
 }
 
+function testCableTensionSnapAndReset() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const cableUi = {
+    stateBadgeEl: {
+      textContent: "",
+      classList: {
+        toggle() {}
+      }
+    },
+    fillEl: { style: { width: "0%" } },
+    statsEl: { textContent: "" },
+    warningEl: { hidden: true },
+    warningBadgeEl: { textContent: "" },
+    warningTextEl: { textContent: "" }
+  };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.cableUi = cableUi;
+  game.handleResize();
+
+  // Starts at normal tension with warning hidden
+  assert.equal(game.cable.getTensionState(), "NORMAL");
+  assert.equal(cableUi.stateBadgeEl.textContent, "NORMAL");
+  assert.equal(cableUi.warningEl.hidden, true);
+
+  // Reel in into high tension (>= 80%) -> warning appears
+  game.input.onKeyDown("KeyR");
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  assert.ok(game.cable.getTensionPercent() >= CABLE_CONFIG.highTensionThreshold);
+  assert.equal(game.cable.isHighTension(), true);
+  assert.equal(cableUi.warningEl.hidden, false, "High tension warning should appear");
+  assert.match(cableUi.warningBadgeEl.textContent, /HIGH|CRITICAL/);
+
+  // Continue reeling past critical overload until cable snaps
+  for (let i = 0; i < 80; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyR");
+
+  assert.equal(game.cable.isSnapped, true, "Over-tensioning should snap the cable");
+  assert.equal(game.cable.getTensionState(), "SNAPPED");
+  assert.equal(cableUi.stateBadgeEl.textContent, "SNAPPED");
+  assert.equal(cableUi.warningBadgeEl.textContent, "CABLE SNAPPED");
+  assert.ok(game.cable.snapSparks.length > 0, "Snapping should emit spark particles");
+
+  game.draw();
+
+  // Advancing past reset delay automatically re-couples the cable with reset flash
+  for (let i = 0; i < 90 && game.cable.isSnapped; i++) {
+    game.update(1 / 60);
+  }
+  assert.equal(game.cable.isSnapped, false, "Cable should auto-reset after snap cooldown");
+  assert.equal(game.cable.getTensionState(), "NORMAL");
+  assert.ok(game.cable.reattachFlash > 0, "Reset should trigger reattach flash effect");
+  assert.equal(cableUi.warningEl.hidden, true, "Warning should clear after cable reset");
+
+  // Also test manual instant reset via KeyT after snapping
+  game.cable.snap();
+  assert.equal(game.cable.isSnapped, true);
+  game.input.onKeyDown("KeyT", false);
+  game.update(1 / 60);
+  assert.equal(game.cable.isSnapped, false, "KeyT should immediately reset snapped cable");
+  assert.ok(game.cable.reattachFlash > 0);
+
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -1161,8 +1241,9 @@ function run() {
   testDualTargetSystem();
   testSplitBeamPathways();
   testMovingFogAndVisibilityWarning();
+  testCableTensionSnapAndReset();
   testFullGameRenderLoop();
-  console.log("All Phase 13 Fog & Visibility tests passed (16/16 suites).");
+  console.log("All Phase 14 Cable Tension & Snap tests passed (17/17 suites).");
 }
 
 run();
