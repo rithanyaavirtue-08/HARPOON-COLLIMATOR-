@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Harpoon Collimator — Level 1: Basic Beam Alignment</title>
+  <title>Harpoon Collimator — Optical Sky-Dock Game</title>
   <link rel="stylesheet" href="style.css" />
   <script src="game.js" defer></script>
 </head>
@@ -16,7 +16,7 @@
         <div class="hud-card">
           <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
           <h1 id="hudTitle" class="hud-title">Level 1: Basic Beam Alignment</h1>
-          <p id="hudSubtitle" class="hud-subtitle">Phase 19 · Win &amp; Lose System (Victory &amp; Game Over)</p>
+          <p id="hudSubtitle" class="hud-subtitle">Phase 20 · Complete Optical Alignment Game</p>
         </div>
 
         <div id="missionStatsCard" class="mission-stats" aria-label="Mission Timer and Score">
@@ -66,6 +66,15 @@
           </button>
           <button id="hudPuzzleBtn" class="hud-btn" type="button" title="Switch to Advanced Beam Puzzle (Level 4)">
             Beam Puzzle
+          </button>
+          <button id="hudPauseBtn" class="hud-btn" type="button" title="Pause Mission (P or Esc)">
+            Pause
+          </button>
+          <button id="hudHelpBtn" class="hud-btn" type="button" title="Open Instructions">
+            Guide
+          </button>
+          <button id="hudMenuBtn" class="hud-btn" type="button" title="Return to Main Menu">
+            Menu
           </button>
           <button id="hudRestartBtn" class="hud-btn" type="button" title="Restart current level">
             Restart
@@ -188,8 +197,123 @@
       </div>
     </section>
 
+    <section id="mainMenuModal" class="overlay-modal menu-modal" role="dialog" aria-modal="true" aria-labelledby="mainMenuTitle" hidden>
+      <div class="overlay-card menu-card">
+        <span class="outcome-pill">OPTICAL SKY-DOCK MISSION</span>
+        <h2 id="mainMenuTitle" class="menu-title">Harpoon Collimator</h2>
+        <p class="completion-message">
+          Position dual harpoon winches along the floating Cloud Dock, balance cable tension, cut through drifting sky fog, and lock collimated beams onto target apertures before time runs out.
+        </p>
+
+        <div class="menu-levels" role="group" aria-label="Select Mission">
+          <button type="button" class="menu-level-btn is-selected" data-level="1">
+            <strong>Level 1</strong>
+            <span>Basic Beam Alignment</span>
+          </button>
+          <button type="button" class="menu-level-btn" data-level="2">
+            <strong>Level 2</strong>
+            <span>Dual Targets &amp; Fog</span>
+          </button>
+          <button type="button" class="menu-level-btn" data-level="3">
+            <strong>Level 3</strong>
+            <span>Moving Sky Targets</span>
+          </button>
+          <button type="button" class="menu-level-btn" data-level="4">
+            <strong>Level 4</strong>
+            <span>Advanced Beam Puzzle</span>
+          </button>
+        </div>
+
+        <div class="completion-actions">
+          <button id="menuInstructionsBtn" class="btn btn-secondary" type="button">
+            Instructions
+          </button>
+          <button id="menuStartBtn" class="btn btn-primary" type="button">
+            Start Mission
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section id="instructionsModal" class="overlay-modal instructions-modal" role="dialog" aria-modal="true" aria-labelledby="instructionsTitle" hidden>
+      <div class="overlay-card instructions-card">
+        <span class="outcome-pill">PILOT BRIEFING</span>
+        <h2 id="instructionsTitle" class="completion-title">How to Play &amp; Controls</h2>
+        <p class="completion-message">
+          Align every target aperture to 100% before the timer expires, while keeping cable tension below critical overload (&lt; 94%).
+        </p>
+
+        <div class="instructions-grid">
+          <div class="instruction-block">
+            <h3>Win &amp; Lose Rules</h3>
+            <ul>
+              <li><strong>Win:</strong> Narrow your beam and hold lock on all level targets.</li>
+              <li><strong>Lose (Timer):</strong> Countdown hits <code>0.0s</code> before targets lock.</li>
+              <li><strong>Lose (Tension):</strong> Cable tension hits critical overload (<code>&ge; 94%</code>).</li>
+            </ul>
+          </div>
+          <div class="instruction-block">
+            <h3>Winch &amp; Cable</h3>
+            <ul>
+              <li><kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> Move active winch; <kbd>U</kbd> switch Winch 1/2.</li>
+              <li><kbd>I</kbd>/<kbd>O</kbd> &amp; <kbd>H</kbd>/<kbd>K</kbd> Move/aim Winch 2 directly.</li>
+              <li><kbd>R</kbd> / <strong>L-Click</strong> Reel · <kbd>F</kbd> / <strong>R-Click</strong> Slacken · <kbd>T</kbd> Reset Cable.</li>
+            </ul>
+          </div>
+          <div class="instruction-block">
+            <h3>Beam &amp; Collimator</h3>
+            <ul>
+              <li><strong>Mouse</strong> or <kbd>W</kbd>/<kbd>S</kbd>, <kbd>Q</kbd>/<kbd>E</kbd> Aim · <kbd>N</kbd>/<kbd>M</kbd> or <kbd>V</kbd> Focus Beam.</li>
+              <li><kbd>G</kbd> Split Beam · <kbd>1</kbd>/<kbd>2</kbd>/<kbd>Tab</kbd> Select Pathway · <kbd>J</kbd>/<kbd>L</kbd> Aim Beam 2.</li>
+              <li><kbd>Z</kbd>/<kbd>C</kbd> Trim Beam · <kbd>X</kbd> Reset Trim · <kbd>B</kbd> Toggle Beam · <kbd>Space</kbd> Pulse.</li>
+            </ul>
+          </div>
+          <div class="instruction-block">
+            <h3>Visibility &amp; Menus</h3>
+            <ul>
+              <li>Moving fog reduces distant visibility — roll closer along the sky bridges.</li>
+              <li><kbd>P</kbd> or <kbd>Esc</kbd> Pause/Resume mission anytime.</li>
+              <li>Use <strong>Restart</strong> or <kbd>Backspace</kbd> on end screens to retry cleanly.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="completion-actions">
+          <button id="closeInstructionsBtn" class="btn btn-primary" type="button">
+            Back to Game
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section id="pauseModal" class="overlay-modal pause-modal" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" hidden>
+      <div class="overlay-card pause-card">
+        <span class="outcome-pill">MISSION PAUSED</span>
+        <h2 id="pauseTitle" class="completion-title">Harpoon System Standing By</h2>
+        <p id="pauseSummary" class="completion-message">
+          Level 1 · 0% target completion · 60.0s remaining.
+        </p>
+
+        <div class="completion-actions pause-actions">
+          <button id="pauseResumeBtn" class="btn btn-primary" type="button">
+            Resume
+          </button>
+          <button id="pauseRestartBtn" class="btn btn-secondary" type="button">
+            Restart Level
+          </button>
+          <button id="pauseInstructionsBtn" class="btn btn-secondary" type="button">
+            Instructions
+          </button>
+          <button id="pauseMainMenuBtn" class="btn btn-secondary" type="button">
+            Main Menu
+          </button>
+        </div>
+        <p class="completion-shortcut">Press <kbd>P</kbd> or <kbd>Esc</kbd> to resume</p>
+      </div>
+    </section>
+
     <footer class="controls-hint" aria-label="Controls">
-      <span><kbd>U</kbd> Switch Winch · <kbd>I</kbd>/<kbd>O</kbd> Move W2 · <kbd>H</kbd>/<kbd>K</kbd> Aim W2</span>
+      <span><kbd>P</kbd>/<kbd>Esc</kbd> Pause · <kbd>U</kbd> Switch Winch · <kbd>I</kbd>/<kbd>O</kbd> Move W2 · <kbd>H</kbd>/<kbd>K</kbd> Aim W2</span>
       <span><kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> Move</span>
       <span><kbd>W</kbd>/<kbd>S</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Q</kbd>/<kbd>E</kbd> or <strong>Mouse</strong> Aim</span>
       <span><kbd>N</kbd> Narrow · <kbd>M</kbd> Widen · <kbd>V</kbd> Wide/Narrow</span>

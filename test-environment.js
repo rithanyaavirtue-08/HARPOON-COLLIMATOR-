@@ -124,6 +124,14 @@ function testHtmlAndCssLinks() {
   assert.match(html, /statTension/, "HTML should include tension stat box");
   assert.match(css, /\.completion-modal\.is-victory/, "CSS should style victory screen");
   assert.match(css, /\.completion-modal\.is-gameover/, "CSS should style game-over screen");
+  assert.match(html, /mainMenuModal/, "HTML should include main menu screen");
+  assert.match(html, /instructionsModal/, "HTML should include instructions screen");
+  assert.match(html, /pauseModal/, "HTML should include pause screen");
+  assert.match(html, /hudPauseBtn/, "HTML should include HUD pause button");
+  assert.match(html, /hudHelpBtn/, "HTML should include HUD guide button");
+  assert.match(html, /hudMenuBtn/, "HTML should include HUD menu button");
+  assert.match(css, /\.overlay-modal/, "CSS should style .overlay-modal");
+  assert.match(css, /\.instructions-grid/, "CSS should style .instructions-grid");
   assert.match(css, /\.completion-modal/, "CSS should style .completion-modal");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
   assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
@@ -1667,6 +1675,171 @@ function testPhase19WinAndLoseSystem() {
   delete global.window;
 }
 
+function testPhase20ControlFixesAndMenus() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const makeBtn = (level) => {
+    const cls = new Set(level === 1 ? ["is-selected"] : []);
+    return {
+      level,
+      classList: {
+        toggle(name, force) {
+          if (force) cls.add(name);
+          else cls.delete(name);
+        },
+        has(name) {
+          return cls.has(name);
+        }
+      }
+    };
+  };
+  const menuUi = {
+    modalEl: { hidden: true },
+    levelButtons: [makeBtn(1), makeBtn(2), makeBtn(3), makeBtn(4)]
+  };
+  const instructionsUi = {
+    modalEl: { hidden: true }
+  };
+  const pauseUi = {
+    modalEl: { hidden: true },
+    summaryEl: { textContent: "" }
+  };
+  const hudPauseBtn = { textContent: "Pause" };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.menuUi = menuUi;
+  game.instructionsUi = instructionsUi;
+  game.pauseUi = pauseUi;
+  game.hudPauseBtn = hudPauseBtn;
+  game.handleResize();
+
+  // Control bug fix 1: Left-horizon pointer aiming should not flip 180deg right
+  const pivot = game.playerWinch.getWinchPivot();
+  game.playerWinch.aimAt(pivot.x - 240, pivot.y + 18);
+  assert.ok(
+    game.playerWinch.aimAngle < -Math.PI + 0.1,
+    "Aiming slightly below left horizon should clamp left instead of wrapping right"
+  );
+  const origin = game.playerWinch.getCableOrigin();
+  game.particleBeam.aimSecondaryAt(origin.x - 200, origin.y + 14);
+  assert.ok(
+    game.particleBeam.pathwayBAngle < -Math.PI + 0.1,
+    "Secondary beam left-horizon clamp should not wrap right"
+  );
+
+  // Control bug fix 2: KeyX beam reset should keep Pathway 2 in keyboard mode
+  game.particleBeam.setSplitEnabled(true);
+  game.particleBeam.setActivePathway(2);
+  game.particleBeam.pathwayBMode = "mouse";
+  game.input.onPointerMove(900, 120);
+  game.input.onKeyDown("KeyX", false);
+  game.update(1 / 60);
+  assert.equal(game.particleBeam.pathwayBMode, "keyboard");
+  assert.equal(game.particleBeam.deflectionOffset, 0);
+
+  // Control bug fix 3: Snapped cable discards stale Space pulse instead of keeping it queued
+  game.cable.snap();
+  game.input.onKeyDown("Space", false);
+  game.cable.update(1 / 60, game.input);
+  assert.equal(game.input.pulseQueued, false);
+
+  // Control bug fix 4: Fog resize from 0 dimensions keeps finite coordinates
+  const zeroFog = new FogSystem(0, 0);
+  zeroFog.resize(1280, 720);
+  assert.ok(
+    zeroFog.fogBanks.every(
+      (b) => Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.rx)
+    ),
+    "Fog banks should stay finite after resize from zero"
+  );
+
+  // Control bug fix 5: Blur clears stuck movement/reeling keys and switching winches clears pointer snap
+  game.input.onKeyDown("KeyD");
+  game.handleBlur();
+  assert.equal(game.input.keys.size, 0);
+  assert.equal(game.input.pointer.isDown, false);
+  game.input.onPointerMove(640, 260);
+  game.setActiveWinch(1);
+  assert.equal(game.input.pointer.active, false);
+
+  // Control bug fix 6: Returning to Level 1 clears split beam on all winches
+  game.startMission(3);
+  assert.equal(game.level, 3);
+  assert.equal(game.winches[0].particleBeam.splitEnabled, true);
+  assert.equal(game.winches[1].particleBeam.splitEnabled, true);
+  game.enterLevel1();
+  assert.equal(game.winches[0].particleBeam.splitEnabled, false);
+  assert.equal(game.winches[1].particleBeam.splitEnabled, false);
+
+  // Main Menu & Instructions flow
+  game.openMainMenu();
+  assert.equal(game.isMenuOpen, true);
+  assert.equal(menuUi.modalEl.hidden, false);
+  const timeBeforeMenuWait = game.timeRemaining;
+  game.update(1.0);
+  assert.equal(
+    game.timeRemaining,
+    timeBeforeMenuWait,
+    "Countdown timer should stay paused while Main Menu is open"
+  );
+
+  game.openInstructions("menu");
+  assert.equal(game.isInstructionsOpen, true);
+  assert.equal(instructionsUi.modalEl.hidden, false);
+  assert.equal(menuUi.modalEl.hidden, true);
+  game.closeInstructions();
+  assert.equal(game.isInstructionsOpen, false);
+  assert.equal(menuUi.modalEl.hidden, false);
+
+  // Start Mission Level 4 from menu -> Pause via Escape -> Restart from Pause
+  game.selectMenuLevel(4);
+  assert.equal(menuUi.levelButtons[3].classList.has("is-selected"), true);
+  game.startMission();
+  assert.equal(game.isMenuOpen, false);
+  assert.equal(game.level, 4);
+  assert.equal(menuUi.modalEl.hidden, true);
+
+  game.update(1.0);
+  const timeAtPause = game.timeRemaining;
+  game.input.onKeyDown("Escape", false);
+  game.update(1 / 60);
+  assert.equal(game.isPaused, true);
+  assert.equal(pauseUi.modalEl.hidden, false);
+  assert.equal(hudPauseBtn.textContent, "Resume");
+  assert.match(pauseUi.summaryEl.textContent, /Level 4/);
+
+  game.update(2.0);
+  assert.equal(
+    game.timeRemaining,
+    timeAtPause,
+    "Countdown timer must stay frozen while paused"
+  );
+
+  game.input.onKeyDown("KeyP", false);
+  game.update(1 / 60);
+  assert.equal(game.isPaused, false);
+  assert.equal(pauseUi.modalEl.hidden, true);
+  assert.equal(hudPauseBtn.textContent, "Pause");
+
+  game.pauseGame();
+  assert.equal(game.isPaused, true);
+  game.restartLevel();
+  assert.equal(game.isPaused, false);
+  assert.equal(pauseUi.modalEl.hidden, true);
+  assert.equal(game.timeRemaining, PUZZLE_CONFIG.timeLimits[4]);
+
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -1722,8 +1895,9 @@ function run() {
   testMovingTargetsAndTiming();
   testPhase18AdvancedPuzzleTimerAndScore();
   testPhase19WinAndLoseSystem();
+  testPhase20ControlFixesAndMenus();
   testFullGameRenderLoop();
-  console.log("All Phase 19 Win and Lose System tests passed (21/21 suites).");
+  console.log("All Phase 20 Final Release tests passed (22/22 suites).");
 }
 
 run();

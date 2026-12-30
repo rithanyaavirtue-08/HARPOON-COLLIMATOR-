@@ -98,8 +98,8 @@
     }
 
     resize(width, height) {
-      const prevWidth = this.width || width;
-      const prevHeight = this.height || height;
+      const prevWidth = Math.max(1, this.width || width || 1);
+      const prevHeight = Math.max(1, this.height || height || 1);
       this.width = width;
       this.height = height;
 
@@ -1193,7 +1193,10 @@
 
     aimAt(targetX, targetY) {
       const pivot = this.getWinchPivot();
-      const angle = Math.atan2(targetY - pivot.y, targetX - pivot.x);
+      let angle = Math.atan2(targetY - pivot.y, targetX - pivot.x);
+      if (angle > Math.PI / 2) {
+        angle = WINCH_CONFIG.minAimAngle;
+      }
       this.aimMode = "mouse";
       this.setAimAngle(angle);
     }
@@ -1783,6 +1786,7 @@
         this.isReeling = false;
         this.isSlackening = false;
         this.snapCooldown -= dt;
+        input.consumePulse();
 
         // Animate both broken cable halves whipping & falling
         const subDt = dt / CABLE_CONFIG.substeps;
@@ -2290,9 +2294,10 @@
       this.nozzleRings = [];
       this.sparks = [];
       this.impactParticles = [];
-      this.seedInitialParticles();
+      this.syncAngle();
       this.pathwayBAngle = this.clampSkyAngle(this.angle - 0.42);
       this.pathwayBMode = "keyboard";
+      this.seedInitialParticles();
     }
 
     clampSkyAngle(angle) {
@@ -2325,7 +2330,10 @@
 
     aimSecondaryAt(targetX, targetY) {
       const origin = this.playerWinch.getCableOrigin();
-      const angle = Math.atan2(targetY - origin.y, targetX - origin.x);
+      let angle = Math.atan2(targetY - origin.y, targetX - origin.x);
+      if (angle > Math.PI / 2) {
+        angle = -Math.PI + 0.04;
+      }
       this.pathwayBMode = "mouse";
       this.setSecondaryAngle(angle);
     }
@@ -2497,6 +2505,7 @@
       }
       if (input.consumeBeamReset()) {
         this.setDeflection(0);
+        this.pathwayBMode = "keyboard";
         this.pathwayBAngle = this.clampSkyAngle(this.angle - 0.42);
       }
 
@@ -3444,8 +3453,8 @@
     }
 
     resize(width, height) {
-      const prevWidth = this.width || width;
-      const prevHeight = this.height || height;
+      const prevWidth = Math.max(1, this.width || width || 1);
+      const prevHeight = Math.max(1, this.height || height || 1);
       this.width = width;
       this.height = height;
 
@@ -3639,6 +3648,7 @@
       this.cableResetQueued = false;
       this.winchSwitchQueued = false;
       this.selectedPathwayQueued = null;
+      this.pauseToggleQueued = false;
       this.nextLevelQueued = false;
       this.restartQueued = false;
       this.pointer = {
@@ -3648,6 +3658,23 @@
         isDown: false,
         button: 0
       };
+    }
+
+    clearTransientState() {
+      this.keys.clear();
+      this.pulseQueued = false;
+      this.beamToggleQueued = false;
+      this.beamResetQueued = false;
+      this.collimatorToggleQueued = false;
+      this.splitToggleQueued = false;
+      this.cableResetQueued = false;
+      this.winchSwitchQueued = false;
+      this.selectedPathwayQueued = null;
+      this.pauseToggleQueued = false;
+      this.nextLevelQueued = false;
+      this.restartQueued = false;
+      this.pointer.isDown = false;
+      this.pointer.active = false;
     }
 
     onKeyDown(code, repeat = false) {
@@ -3687,6 +3714,9 @@
       }
       if (code === "Backspace" && !repeat) {
         this.restartQueued = true;
+      }
+      if ((code === "KeyP" || code === "Escape") && !repeat) {
+        this.pauseToggleQueued = true;
       }
     }
 
@@ -3751,6 +3781,12 @@
     consumeRestart() {
       if (!this.restartQueued) return false;
       this.restartQueued = false;
+      return true;
+    }
+
+    consumePauseToggle() {
+      if (!this.pauseToggleQueued) return false;
+      this.pauseToggleQueued = false;
       return true;
     }
 
@@ -3918,6 +3954,11 @@
       this.outcome = "playing";
       this.loseReason = null;
       this.failedWinchLabel = null;
+      this.isMenuOpen = false;
+      this.isPaused = false;
+      this.isInstructionsOpen = false;
+      this.instructionsReturnTo = "playing";
+      this.selectedMenuLevel = 1;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
       this.timeRemaining = this.getTimeLimitForLevel(this.level);
@@ -3940,8 +3981,14 @@
       this.hudPuzzleBtn = null;
       this.hudSplitBtn = null;
       this.hudWinchBtn = null;
+      this.hudPauseBtn = null;
+      this.hudHelpBtn = null;
+      this.hudMenuBtn = null;
       this.pathwayStatsEl = null;
       this.completionUi = null;
+      this.menuUi = null;
+      this.instructionsUi = null;
+      this.pauseUi = null;
 
       if (typeof document !== "undefined") {
         this.collimatorUi = {
@@ -4001,6 +4048,9 @@
         this.hudPuzzleBtn = document.getElementById("hudPuzzleBtn");
         this.hudSplitBtn = document.getElementById("hudSplitBtn");
         this.hudWinchBtn = document.getElementById("hudWinchBtn");
+        this.hudPauseBtn = document.getElementById("hudPauseBtn");
+        this.hudHelpBtn = document.getElementById("hudHelpBtn");
+        this.hudMenuBtn = document.getElementById("hudMenuBtn");
         this.completionUi = {
           modalEl: document.getElementById("completionModal"),
           outcomeEl: document.getElementById("completionOutcome"),
@@ -4016,10 +4066,31 @@
           restartBtn: document.getElementById("restartBtn"),
           nextLevelBtn: document.getElementById("nextLevelBtn")
         };
+        this.menuUi = {
+          modalEl: document.getElementById("mainMenuModal"),
+          startBtn: document.getElementById("menuStartBtn"),
+          instructionsBtn: document.getElementById("menuInstructionsBtn"),
+          levelButtons: Array.from(
+            document.querySelectorAll(".menu-level-btn")
+          )
+        };
+        this.instructionsUi = {
+          modalEl: document.getElementById("instructionsModal"),
+          closeBtn: document.getElementById("closeInstructionsBtn")
+        };
+        this.pauseUi = {
+          modalEl: document.getElementById("pauseModal"),
+          summaryEl: document.getElementById("pauseSummary"),
+          resumeBtn: document.getElementById("pauseResumeBtn"),
+          restartBtn: document.getElementById("pauseRestartBtn"),
+          instructionsBtn: document.getElementById("pauseInstructionsBtn"),
+          mainMenuBtn: document.getElementById("pauseMainMenuBtn")
+        };
       }
       this.lastTimestamp = 0;
 
       this.handleResize = this.handleResize.bind(this);
+      this.handleBlur = this.handleBlur.bind(this);
       this.handleKeyDown = this.handleKeyDown.bind(this);
       this.handleKeyUp = this.handleKeyUp.bind(this);
       this.handlePointerMove = this.handlePointerMove.bind(this);
@@ -4034,6 +4105,10 @@
       this.handlePuzzleToggleClick = this.handlePuzzleToggleClick.bind(this);
       this.handleSplitToggleClick = this.handleSplitToggleClick.bind(this);
       this.handleWinchSwitchClick = this.handleWinchSwitchClick.bind(this);
+      this.togglePause = this.togglePause.bind(this);
+      this.resumeGame = this.resumeGame.bind(this);
+      this.openMainMenu = this.openMainMenu.bind(this);
+      this.closeInstructions = this.closeInstructions.bind(this);
       this.frame = this.frame.bind(this);
     }
 
@@ -4071,6 +4146,9 @@
 
     setActiveWinch(index) {
       const nextIndex = Math.max(0, Math.min(this.winches.length - 1, index));
+      if (this.activeWinchIndex !== nextIndex && this.input && this.input.pointer) {
+        this.input.pointer.active = false;
+      }
       this.activeWinchIndex = nextIndex;
       this.syncActiveWinchAliases();
       this.updateHudForLevel();
@@ -4199,6 +4277,7 @@
       this.handleResize();
       this.updateHudForLevel();
       window.addEventListener("resize", this.handleResize);
+      window.addEventListener("blur", this.handleBlur);
       window.addEventListener("keydown", this.handleKeyDown);
       window.addEventListener("keyup", this.handleKeyUp);
       this.canvas.addEventListener("pointermove", this.handlePointerMove);
@@ -4206,34 +4285,187 @@
       this.canvas.addEventListener("contextmenu", this.handleContextMenu);
       window.addEventListener("pointerup", this.handlePointerUp);
       this.canvas.addEventListener("wheel", this.handleWheel, { passive: true });
-      if (this.hudRestartBtn) {
-        this.hudRestartBtn.addEventListener("click", this.restartLevel);
+      const bindAction = (el, handler) => {
+        if (!el) return;
+        el.addEventListener("click", (event) => {
+          if (typeof el.blur === "function") el.blur();
+          handler(event);
+        });
+      };
+      bindAction(this.hudRestartBtn, this.restartLevel);
+      bindAction(this.hudDualBtn, this.handleDualToggleClick);
+      bindAction(this.hudMovingBtn, this.handleMovingToggleClick);
+      bindAction(this.hudPuzzleBtn, this.handlePuzzleToggleClick);
+      bindAction(this.hudSplitBtn, this.handleSplitToggleClick);
+      bindAction(this.hudWinchBtn, this.handleWinchSwitchClick);
+      bindAction(this.hudPauseBtn, this.togglePause);
+      bindAction(this.hudHelpBtn, () => this.openInstructions("playing"));
+      bindAction(this.hudMenuBtn, this.openMainMenu);
+
+      if (this.completionUi) {
+        bindAction(this.completionUi.restartBtn, this.restartLevel);
+        bindAction(this.completionUi.nextLevelBtn, this.handleNextLevelClick);
       }
-      if (this.hudDualBtn) {
-        this.hudDualBtn.addEventListener("click", this.handleDualToggleClick);
-      }
-      if (this.hudMovingBtn) {
-        this.hudMovingBtn.addEventListener("click", this.handleMovingToggleClick);
-      }
-      if (this.hudPuzzleBtn) {
-        this.hudPuzzleBtn.addEventListener("click", this.handlePuzzleToggleClick);
-      }
-      if (this.hudSplitBtn) {
-        this.hudSplitBtn.addEventListener("click", this.handleSplitToggleClick);
-      }
-      if (this.hudWinchBtn) {
-        this.hudWinchBtn.addEventListener("click", this.handleWinchSwitchClick);
-      }
-      if (this.completionUi && this.completionUi.restartBtn) {
-        this.completionUi.restartBtn.addEventListener("click", this.restartLevel);
-      }
-      if (this.completionUi && this.completionUi.nextLevelBtn) {
-        this.completionUi.nextLevelBtn.addEventListener(
-          "click",
-          this.handleNextLevelClick
+      if (this.menuUi) {
+        bindAction(this.menuUi.startBtn, () =>
+          this.startMission(this.selectedMenuLevel)
         );
+        bindAction(this.menuUi.instructionsBtn, () =>
+          this.openInstructions("menu")
+        );
+        for (const btn of this.menuUi.levelButtons || []) {
+          bindAction(btn, () => {
+            const levelNum = Number(btn.getAttribute("data-level")) || 1;
+            this.selectMenuLevel(levelNum);
+          });
+        }
       }
+      if (this.instructionsUi) {
+        bindAction(this.instructionsUi.closeBtn, this.closeInstructions);
+      }
+      if (this.pauseUi) {
+        bindAction(this.pauseUi.resumeBtn, this.resumeGame);
+        bindAction(this.pauseUi.restartBtn, this.restartLevel);
+        bindAction(this.pauseUi.instructionsBtn, () =>
+          this.openInstructions("pause")
+        );
+        bindAction(this.pauseUi.mainMenuBtn, this.openMainMenu);
+      }
+
+      this.openMainMenu();
       requestAnimationFrame(this.frame);
+    }
+
+    syncOverlayModals() {
+      if (this.menuUi && this.menuUi.modalEl) {
+        this.menuUi.modalEl.hidden = !this.isMenuOpen || this.isInstructionsOpen;
+      }
+      if (this.instructionsUi && this.instructionsUi.modalEl) {
+        this.instructionsUi.modalEl.hidden = !this.isInstructionsOpen;
+      }
+      if (this.pauseUi && this.pauseUi.modalEl) {
+        this.pauseUi.modalEl.hidden =
+          !this.isPaused || this.isMenuOpen || this.isInstructionsOpen;
+        if (this.pauseUi.summaryEl) {
+          const pct = this.getOverallTargetProgressPercent();
+          this.pauseUi.summaryEl.textContent = `Level ${this.level} · ${pct}% target completion · ${Math.max(0, this.timeRemaining).toFixed(1)}s remaining · Score ${this.score}.`;
+        }
+      }
+      if (
+        (this.isMenuOpen || this.isPaused || this.isInstructionsOpen) &&
+        this.completionUi &&
+        this.completionUi.modalEl
+      ) {
+        this.completionUi.modalEl.hidden = true;
+      }
+    }
+
+    selectMenuLevel(level) {
+      this.selectedMenuLevel = Math.max(1, Math.min(4, level || 1));
+      if (this.menuUi && Array.isArray(this.menuUi.levelButtons)) {
+        for (const btn of this.menuUi.levelButtons) {
+          const btnLevel =
+            typeof btn.getAttribute === "function"
+              ? Number(btn.getAttribute("data-level"))
+              : btn.level;
+          if (btn.classList) {
+            btn.classList.toggle(
+              "is-selected",
+              btnLevel === this.selectedMenuLevel
+            );
+          }
+        }
+      }
+    }
+
+    openMainMenu() {
+      this.isMenuOpen = true;
+      this.isPaused = false;
+      this.isInstructionsOpen = false;
+      this.input.clearTransientState();
+      this.selectMenuLevel(this.level || 1);
+      this.syncOverlayModals();
+      this.updateHudForLevel();
+      this.updateStatusText();
+    }
+
+    startMission(level = this.selectedMenuLevel) {
+      const targetLevel = Math.max(1, Math.min(4, level || 1));
+      if (targetLevel >= 2) this.level1Completed = true;
+      if (targetLevel >= 3) this.level2Completed = true;
+      if (targetLevel >= 4) this.level3Completed = true;
+
+      this.isMenuOpen = false;
+      this.isPaused = false;
+      this.isInstructionsOpen = false;
+      this.selectMenuLevel(targetLevel);
+
+      if (targetLevel === 4) {
+        this.enterLevel4();
+      } else if (targetLevel === 3) {
+        this.enterLevel3();
+      } else if (targetLevel === 2) {
+        this.enterLevel2();
+      } else {
+        this.enterLevel1();
+      }
+      this.syncOverlayModals();
+    }
+
+    pauseGame() {
+      if (this.isMenuOpen || this.levelCompleted || this.levelFailed) return;
+      this.isPaused = true;
+      this.input.clearTransientState();
+      this.syncOverlayModals();
+      this.updateHudForLevel();
+      this.updateStatusText();
+    }
+
+    resumeGame() {
+      this.isPaused = false;
+      this.isInstructionsOpen = false;
+      this.syncOverlayModals();
+      this.updateHudForLevel();
+      this.updateStatusText();
+    }
+
+    togglePause() {
+      if (this.isMenuOpen || this.levelCompleted || this.levelFailed) return;
+      if (this.isInstructionsOpen) {
+        this.closeInstructions();
+        return;
+      }
+      if (this.isPaused) {
+        this.resumeGame();
+      } else {
+        this.pauseGame();
+      }
+    }
+
+    openInstructions(returnTo = "playing") {
+      this.instructionsReturnTo = returnTo;
+      if (returnTo === "playing" && !this.isMenuOpen) {
+        this.isPaused = true;
+      }
+      this.isInstructionsOpen = true;
+      this.input.clearTransientState();
+      this.syncOverlayModals();
+      this.updateStatusText();
+    }
+
+    closeInstructions() {
+      this.isInstructionsOpen = false;
+      if (this.instructionsReturnTo === "menu") {
+        this.isMenuOpen = true;
+        this.isPaused = false;
+      } else if (this.instructionsReturnTo === "pause") {
+        this.isPaused = true;
+      } else {
+        this.isPaused = false;
+      }
+      this.syncOverlayModals();
+      this.updateHudForLevel();
+      this.updateStatusText();
     }
 
     handleWinchSwitchClick() {
@@ -4311,7 +4543,10 @@
               ? "Phase 16 · Track Moving Apertures & Time Your Lock"
               : this.level === 2
                 ? "Phase 15 · Multiple Winches, Dual Targets & Fog"
-                : "Phase 19 · Win & Lose System (Victory & Game Over)";
+                : "Phase 20 · Complete Optical Alignment Game";
+      }
+      if (this.hudPauseBtn) {
+        this.hudPauseBtn.textContent = this.isPaused ? "Resume" : "Pause";
       }
       if (this.hudWinchBtn) {
         this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
@@ -4558,6 +4793,9 @@
       this.outcome = "playing";
       this.loseReason = null;
       this.failedWinchLabel = null;
+      this.isPaused = false;
+      this.isMenuOpen = false;
+      this.isInstructionsOpen = false;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
       this.timeRemaining = this.getTimeLimitForLevel(this.level);
@@ -4666,6 +4904,7 @@
         this.completionUi.reasonEl.hidden = true;
         this.completionUi.reasonEl.textContent = "";
       }
+      this.syncOverlayModals();
       this.updateHudForLevel();
       this.updateStatusText();
     }
@@ -4674,7 +4913,9 @@
       this.level = 1;
       this.targets = this.buildTargetsForLevel(1);
       this.targetAperture = this.targets[0];
-      this.particleBeam.setSplitEnabled(false);
+      for (const rig of this.winches) {
+        rig.particleBeam.setSplitEnabled(false);
+      }
       this.restartLevel();
       return true;
     }
@@ -4686,7 +4927,9 @@
       this.level = 2;
       this.targets = this.buildTargetsForLevel(2);
       this.targetAperture = this.targets[0];
-      this.particleBeam.setSplitEnabled(true);
+      for (const rig of this.winches) {
+        rig.particleBeam.setSplitEnabled(true);
+      }
       this.restartLevel();
       return true;
     }
@@ -4730,6 +4973,10 @@
       };
     }
 
+    handleBlur() {
+      this.input.clearTransientState();
+    }
+
     handleKeyDown(event) {
       if (
         (event.code === "Space" || event.code === "Tab") &&
@@ -4745,6 +4992,7 @@
     }
 
     handlePointerMove(event) {
+      if (this.isMenuOpen || this.isPaused || this.isInstructionsOpen) return;
       const coords = this.getCanvasCoords(event);
       this.input.onPointerMove(coords.x, coords.y);
       if (this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2) {
@@ -4755,6 +5003,7 @@
     }
 
     handlePointerDown(event) {
+      if (this.isMenuOpen || this.isPaused || this.isInstructionsOpen) return;
       const coords = this.getCanvasCoords(event);
       this.input.onPointerDown(coords.x, coords.y, event.button || 0);
       if (this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2) {
@@ -4775,6 +5024,7 @@
     }
 
     handleWheel(event) {
+      if (this.isMenuOpen || this.isPaused || this.isInstructionsOpen) return;
       const delta = Math.sign(event.deltaY) * 0.08;
       if (delta !== 0) {
         if (this.particleBeam.splitEnabled && this.particleBeam.activePathway === 2) {
@@ -4825,7 +5075,13 @@
         const beamDeg = this.particleBeam.getBeamDegrees();
         const beamState = this.particleBeam.enabled ? `${beamDeg}°` : "OFF";
         const mode = this.collimator.getModeLabel();
-        if (this.levelFailed) {
+        if (this.isInstructionsOpen) {
+          this.statusEl.textContent = "INSTRUCTIONS · How to Play & Controls";
+        } else if (this.isMenuOpen) {
+          this.statusEl.textContent = `MAIN MENU · Selected Level ${this.selectedMenuLevel}`;
+        } else if (this.isPaused) {
+          this.statusEl.textContent = `PAUSED · Level ${this.level} (${Math.max(0, this.timeRemaining).toFixed(1)}s left)`;
+        } else if (this.levelFailed) {
           this.statusEl.textContent =
             this.loseReason === "critical_tension"
               ? "GAME OVER · CRITICAL TENSION"
@@ -4926,12 +5182,19 @@
         this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
       }
 
+      const overlaysActive =
+        this.isMenuOpen || this.isPaused || this.isInstructionsOpen;
+
       if (this.visibilityUi) {
         const visInfo = this.fog.getOverallVisibility(
           this.targets,
           this.playerWinch.getCableOrigin()
         );
-        const showWarning = visInfo.isLow && !this.levelCompleted;
+        const showWarning =
+          visInfo.isLow &&
+          !this.levelCompleted &&
+          !this.levelFailed &&
+          !overlaysActive;
         if (this.visibilityUi.warningEl) {
           this.visibilityUi.warningEl.hidden = !showWarning;
         }
@@ -4967,7 +5230,11 @@
             : `Tension ${tensionPct}% · ${cableMeters}m`;
         }
         if (this.cableUi.warningEl) {
-          this.cableUi.warningEl.hidden = !isHighOrSnapped || this.levelCompleted;
+          this.cableUi.warningEl.hidden =
+            !isHighOrSnapped ||
+            this.levelCompleted ||
+            this.levelFailed ||
+            overlaysActive;
         }
         if (this.cableUi.warningBadgeEl && isHighOrSnapped) {
           this.cableUi.warningBadgeEl.textContent = this.cable.isSnapped
@@ -4984,14 +5251,20 @@
       }
 
       if (this.alignmentBannerEl) {
-        this.alignmentBannerEl.hidden = !allLocked || this.levelCompleted;
+        this.alignmentBannerEl.hidden =
+          !allLocked ||
+          this.levelCompleted ||
+          this.levelFailed ||
+          overlaysActive;
         if (allLocked && this.alignmentDetailEl) {
           const focusPct = this.collimator.getFocusPercent();
           const spreadDeg = this.collimator.getSpreadDegrees();
           const targetName =
-            totalTargets > 1
-              ? "both Sky Target Apertures"
-              : "Dock C Target Aperture";
+            totalTargets >= 3
+              ? "all 3 Puzzle Target Apertures"
+              : totalTargets === 2
+                ? "both Sky Target Apertures"
+                : "Dock C Target Aperture";
           this.alignmentDetailEl.textContent = `Collimated beam (${spreadDeg}° spread · ${focusPct}% focus) coupled with ${targetName}.`;
         }
       }
@@ -5006,9 +5279,31 @@
     }
 
     update(dt) {
+      if (this.input.consumePauseToggle()) {
+        if (this.isInstructionsOpen) {
+          this.closeInstructions();
+        } else if (
+          !this.isMenuOpen &&
+          !this.levelCompleted &&
+          !this.levelFailed
+        ) {
+          this.togglePause();
+        }
+      }
+
       this.sky.update(dt);
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
+
+      if (this.isMenuOpen || this.isPaused || this.isInstructionsOpen) {
+        if (this.isPaused && this.input.consumeRestart()) {
+          this.restartLevel();
+          return;
+        }
+        this.updateStatusText();
+        return;
+      }
+
       this.fog.update(dt);
 
       if (this.levelCompleted || this.levelFailed) {
