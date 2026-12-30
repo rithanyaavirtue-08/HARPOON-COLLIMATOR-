@@ -419,18 +419,58 @@ body {
   z-index: 10;
 }
 
+.completion-modal.is-victory {
+  background: rgba(5, 22, 34, 0.62);
+}
+
+.completion-modal.is-gameover {
+  background: rgba(34, 8, 16, 0.68);
+}
+
 .completion-modal[hidden] {
   display: none;
 }
 
 .completion-card {
-  width: min(440px, 100%);
+  width: min(520px, 100%);
   text-align: center;
   background: linear-gradient(160deg, rgba(11, 32, 58, 0.94), rgba(14, 46, 78, 0.92));
   border: 1px solid rgba(111, 255, 224, 0.48);
   border-radius: 20px;
   padding: 26px 24px 22px;
   box-shadow: 0 24px 60px rgba(3, 10, 22, 0.55);
+}
+
+.completion-modal.is-gameover .completion-card {
+  background: linear-gradient(160deg, rgba(44, 12, 22, 0.95), rgba(28, 14, 34, 0.94));
+  border-color: rgba(255, 107, 107, 0.68);
+  box-shadow: 0 24px 60px rgba(60, 6, 16, 0.65);
+}
+
+.outcome-pill {
+  display: block;
+  width: fit-content;
+  margin: 0 auto 8px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: rgba(78, 240, 168, 0.18);
+  border: 1px solid rgba(78, 240, 168, 0.55);
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  color: #6fffe0;
+}
+
+.completion-modal.is-gameover .outcome-pill {
+  background: rgba(255, 92, 92, 0.22);
+  border-color: rgba(255, 120, 120, 0.68);
+  color: #ff9c9c;
+}
+
+.completion-modal.is-gameover .banner-badge {
+  background: rgba(255, 168, 76, 0.18);
+  border-color: rgba(255, 168, 76, 0.55);
+  color: #ffd18a;
 }
 
 .completion-title {
@@ -447,11 +487,27 @@ body {
   color: rgba(224, 242, 255, 0.86);
 }
 
+.gameover-reason {
+  margin-top: 10px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(255, 86, 86, 0.16);
+  border: 1px solid rgba(255, 122, 122, 0.42);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #ffb8b8;
+}
+
+.gameover-reason[hidden] {
+  display: none;
+}
+
 .completion-stats {
   margin-top: 18px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
 }
 
 .stat-box {
@@ -474,6 +530,15 @@ body {
   margin-top: 4px;
   font-size: 1.05rem;
   color: #6fffe0;
+}
+
+.completion-modal.is-gameover .stat-value {
+  color: #ffb8b8;
+}
+
+.completion-modal.is-gameover .btn-primary {
+  background: linear-gradient(135deg, #ff7a7a, #ffb35c);
+  color: #2c0810;
 }
 
 .completion-actions {
@@ -584,5 +649,9 @@ body {
     bottom: 12px;
     gap: 8px;
     font-size: 0.72rem;
+  }
+
+  .completion-stats {
+    grid-template-columns: repeat(2, 1fr);
   }
 }

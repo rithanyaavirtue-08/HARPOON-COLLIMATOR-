@@ -119,6 +119,11 @@ function testHtmlAndCssLinks() {
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
+  assert.match(html, /completionOutcome/, "HTML should include victory/game-over outcome pill");
+  assert.match(html, /gameOverReason/, "HTML should include game-over reason readout");
+  assert.match(html, /statTension/, "HTML should include tension stat box");
+  assert.match(css, /\.completion-modal\.is-victory/, "CSS should style victory screen");
+  assert.match(css, /\.completion-modal\.is-gameover/, "CSS should style game-over screen");
   assert.match(css, /\.completion-modal/, "CSS should style .completion-modal");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
   assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
@@ -1540,6 +1545,128 @@ function testPhase18AdvancedPuzzleTimerAndScore() {
   delete global.window;
 }
 
+function testPhase19WinAndLoseSystem() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const classes = new Set();
+  const completionUi = {
+    modalEl: {
+      hidden: true,
+      classList: {
+        toggle(cls, force) {
+          if (force) classes.add(cls);
+          else classes.delete(cls);
+        },
+        remove(...names) {
+          for (const cls of names) classes.delete(cls);
+        }
+      }
+    },
+    outcomeEl: { textContent: "" },
+    badgeEl: { textContent: "" },
+    titleEl: { textContent: "" },
+    messageEl: { textContent: "" },
+    reasonEl: { hidden: true, textContent: "" },
+    angleEl: { textContent: "" },
+    focusEl: { textContent: "" },
+    tensionEl: { textContent: "" },
+    timeEl: { textContent: "" },
+    scoreEl: { textContent: "" },
+    nextLevelBtn: { textContent: "" }
+  };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.completionUi = completionUi;
+  game.handleResize();
+
+  assert.equal(game.outcome, "playing");
+
+  // 1. Win after completing all target alignments -> Victory Screen
+  game.collimator.setFocus(0.95);
+  for (let i = 0; i < 65; i++) {
+    const pos = game.targetAperture.getPosition();
+    game.playerWinch.aimAt(pos.x, pos.y);
+    game.update(1 / 60);
+  }
+  assert.equal(game.levelCompleted, true);
+  assert.equal(game.levelFailed, false);
+  assert.equal(game.outcome, "victory");
+  assert.equal(game.loseReason, null);
+  assert.equal(completionUi.modalEl.hidden, false);
+  assert.equal(classes.has("is-victory"), true);
+  assert.equal(classes.has("is-gameover"), false);
+  assert.equal(completionUi.outcomeEl.textContent, "VICTORY");
+  assert.equal(completionUi.reasonEl.hidden, true);
+  assert.match(statusEl.textContent, /VICTORY/);
+
+  // 2. Lose if countdown time runs out -> Game Over Screen
+  game.restartLevel();
+  assert.equal(game.outcome, "playing");
+  assert.equal(classes.has("is-victory"), false);
+  assert.equal(classes.has("is-gameover"), false);
+  assert.equal(completionUi.modalEl.hidden, true);
+
+  game.timeRemaining = 0.2;
+  for (let i = 0; i < 20; i++) {
+    game.update(1 / 60);
+  }
+  assert.equal(game.levelFailed, true);
+  assert.equal(game.levelCompleted, false);
+  assert.equal(game.outcome, "gameover");
+  assert.equal(game.loseReason, "timeout");
+  assert.equal(completionUi.modalEl.hidden, false);
+  assert.equal(classes.has("is-gameover"), true);
+  assert.equal(classes.has("is-victory"), false);
+  assert.equal(completionUi.outcomeEl.textContent, "GAME OVER");
+  assert.equal(completionUi.badgeEl.textContent, "TIME EXPIRED");
+  assert.equal(completionUi.reasonEl.hidden, false);
+  assert.match(completionUi.reasonEl.textContent, /TIMER EXPIRED/i);
+  assert.equal(completionUi.nextLevelBtn.textContent, "Retry Level");
+  assert.match(statusEl.textContent, /GAME OVER · TIME EXPIRED/);
+
+  // 3. Lose if cable tension becomes critical (>= 94%) -> Game Over Screen
+  game.restartLevel();
+  assert.equal(game.outcome, "playing");
+  assert.equal(game.cable.getTensionState(), "NORMAL");
+
+  game.input.onKeyDown("KeyR");
+  for (let i = 0; i < 40 && !game.levelFailed; i++) {
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyR");
+
+  assert.equal(game.levelFailed, true, "Critical cable tension should trigger Game Over");
+  assert.equal(game.outcome, "gameover");
+  assert.equal(game.loseReason, "critical_tension");
+  assert.equal(completionUi.modalEl.hidden, false);
+  assert.equal(classes.has("is-gameover"), true);
+  assert.equal(completionUi.outcomeEl.textContent, "GAME OVER");
+  assert.equal(completionUi.badgeEl.textContent, "CRITICAL TENSION");
+  assert.match(completionUi.reasonEl.textContent, /CRITICAL CABLE TENSION/i);
+  assert.match(completionUi.tensionEl.textContent, /CRIT/);
+  assert.match(statusEl.textContent, /GAME OVER · CRITICAL TENSION/);
+
+  // Retry after critical-tension Game Over restores clean gameplay state
+  game.handleNextLevelClick();
+  assert.equal(game.levelFailed, false);
+  assert.equal(game.outcome, "playing");
+  assert.equal(game.loseReason, null);
+  assert.equal(game.cable.getTensionState(), "NORMAL");
+  assert.equal(completionUi.modalEl.hidden, true);
+  assert.equal(classes.has("is-gameover"), false);
+
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -1594,8 +1721,9 @@ function run() {
   testMultipleWinchesAndControls();
   testMovingTargetsAndTiming();
   testPhase18AdvancedPuzzleTimerAndScore();
+  testPhase19WinAndLoseSystem();
   testFullGameRenderLoop();
-  console.log("All Phase 18 Advanced Beam Puzzle tests passed (20/20 suites).");
+  console.log("All Phase 19 Win and Lose System tests passed (21/21 suites).");
 }
 
 run();

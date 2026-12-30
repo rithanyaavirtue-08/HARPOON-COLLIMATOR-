@@ -3915,6 +3915,9 @@
       this.level3Completed = false;
       this.levelCompleted = false;
       this.levelFailed = false;
+      this.outcome = "playing";
+      this.loseReason = null;
+      this.failedWinchLabel = null;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
       this.timeRemaining = this.getTimeLimitForLevel(this.level);
@@ -4000,11 +4003,14 @@
         this.hudWinchBtn = document.getElementById("hudWinchBtn");
         this.completionUi = {
           modalEl: document.getElementById("completionModal"),
+          outcomeEl: document.getElementById("completionOutcome"),
           badgeEl: document.getElementById("completionBadge"),
           titleEl: document.getElementById("completionTitle"),
           messageEl: document.getElementById("completionMessage"),
+          reasonEl: document.getElementById("gameOverReason"),
           angleEl: document.getElementById("statBeamAngle"),
           focusEl: document.getElementById("statFocus"),
+          tensionEl: document.getElementById("statTension"),
           timeEl: document.getElementById("statTime"),
           scoreEl: document.getElementById("statScore"),
           restartBtn: document.getElementById("restartBtn"),
@@ -4305,7 +4311,7 @@
               ? "Phase 16 · Track Moving Apertures & Time Your Lock"
               : this.level === 2
                 ? "Phase 15 · Multiple Winches, Dual Targets & Fog"
-                : "Phase 18 · Advanced Beam Puzzle, Timer & Score";
+                : "Phase 19 · Win & Lose System (Victory & Game Over)";
       }
       if (this.hudWinchBtn) {
         this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
@@ -4351,46 +4357,141 @@
       this.score += points;
     }
 
-    failCurrentLevelTimeout() {
-      if (this.levelCompleted || this.levelFailed) return;
-      this.levelFailed = true;
-      this.timeRemaining = 0;
-
-      if (this.completionUi) {
-        if (this.completionUi.badgeEl) {
-          this.completionUi.badgeEl.textContent = "TIME EXPIRED";
-        }
-        if (this.completionUi.titleEl) {
-          this.completionUi.titleEl.textContent = "Countdown Reached 0.0s!";
-        }
-        if (this.completionUi.messageEl) {
-          const pct = this.getOverallTargetProgressPercent();
-          this.completionUi.messageEl.textContent = `Target completion reached ${pct}% before time ran out. Retry to beat the clock.`;
-        }
-        if (this.completionUi.angleEl) {
-          this.completionUi.angleEl.textContent = `${this.particleBeam.getBeamDegrees()}°`;
-        }
-        if (this.completionUi.focusEl) {
-          this.completionUi.focusEl.textContent = `${this.collimator.getFocusPercent()}%`;
-        }
-        if (this.completionUi.timeEl) {
-          this.completionUi.timeEl.textContent = "0.0s";
-        }
-        if (this.completionUi.scoreEl) {
-          this.completionUi.scoreEl.textContent = `${this.score}`;
-        }
-        if (this.completionUi.nextLevelBtn) {
-          this.completionUi.nextLevelBtn.textContent = "Retry Level";
-        }
-        if (this.completionUi.modalEl) {
-          this.completionUi.modalEl.hidden = false;
+    findCriticalTensionWinch() {
+      for (const rig of this.winches) {
+        if (
+          rig.cable.getTensionState() === "CRITICAL" ||
+          rig.cable.isSnapped
+        ) {
+          return rig;
         }
       }
+      return null;
+    }
+
+    getPeakCableTensionPercent() {
+      let peak = 0;
+      for (const rig of this.winches) {
+        const pct = rig.cable.isSnapped ? 100 : rig.cable.getTensionPercent();
+        if (pct > peak) peak = pct;
+      }
+      return peak;
+    }
+
+    showEndScreen({
+      isVictory,
+      outcomeText,
+      badgeText,
+      titleText,
+      messageText,
+      reasonText,
+      tensionText,
+      timeText,
+      nextButtonText
+    }) {
+      if (!this.completionUi) return;
+
+      if (this.completionUi.modalEl && this.completionUi.modalEl.classList) {
+        this.completionUi.modalEl.classList.toggle("is-victory", Boolean(isVictory));
+        this.completionUi.modalEl.classList.toggle("is-gameover", !isVictory);
+      }
+      if (this.completionUi.outcomeEl) {
+        this.completionUi.outcomeEl.textContent = outcomeText;
+      }
+      if (this.completionUi.badgeEl) {
+        this.completionUi.badgeEl.textContent = badgeText;
+      }
+      if (this.completionUi.titleEl) {
+        this.completionUi.titleEl.textContent = titleText;
+      }
+      if (this.completionUi.messageEl) {
+        this.completionUi.messageEl.textContent = messageText;
+      }
+      if (this.completionUi.reasonEl) {
+        this.completionUi.reasonEl.hidden = !reasonText;
+        this.completionUi.reasonEl.textContent = reasonText || "";
+      }
+      if (this.completionUi.angleEl) {
+        this.completionUi.angleEl.textContent = `${this.particleBeam.getBeamDegrees()}°`;
+      }
+      if (this.completionUi.focusEl) {
+        this.completionUi.focusEl.textContent = `${this.collimator.getFocusPercent()}%`;
+      }
+      if (this.completionUi.tensionEl) {
+        this.completionUi.tensionEl.textContent = tensionText;
+      }
+      if (this.completionUi.timeEl) {
+        this.completionUi.timeEl.textContent = timeText;
+      }
+      if (this.completionUi.scoreEl) {
+        this.completionUi.scoreEl.textContent = `${this.score}`;
+      }
+      if (this.completionUi.nextLevelBtn) {
+        this.completionUi.nextLevelBtn.textContent = nextButtonText;
+      }
+      if (this.completionUi.modalEl) {
+        this.completionUi.modalEl.hidden = false;
+      }
+    }
+
+    failCurrentLevel(reason = "timeout", winchRig = null) {
+      if (this.levelCompleted || this.levelFailed) return;
+      this.levelFailed = true;
+      this.outcome = "gameover";
+      this.loseReason = reason;
+
+      if (reason === "critical_tension") {
+        const failedRig = winchRig || this.winches[0];
+        this.failedWinchLabel = failedRig ? failedRig.label : "Winch 1";
+        const tensionPct = failedRig
+          ? failedRig.cable.isSnapped
+            ? 100
+            : failedRig.cable.getTensionPercent()
+          : this.getPeakCableTensionPercent();
+        this.showEndScreen({
+          isVictory: false,
+          outcomeText: "GAME OVER",
+          badgeText: "CRITICAL TENSION",
+          titleText: "Game Over — Critical Cable Tension!",
+          messageText: `${this.failedWinchLabel} cable tension reached ${tensionPct}% critical overload. Slacken with [F] or avoid over-reeling with [R].`,
+          reasonText: `LOSE CONDITION: CRITICAL CABLE TENSION (${tensionPct}% >= ${CABLE_CONFIG.criticalTensionThreshold}%)`,
+          tensionText: `${tensionPct}% CRIT`,
+          timeText: `${Math.max(0, this.timeRemaining).toFixed(1)}s`,
+          nextButtonText: "Retry Level"
+        });
+        return;
+      }
+
+      this.failedWinchLabel = null;
+      this.timeRemaining = 0;
+      const pct = this.getOverallTargetProgressPercent();
+      this.showEndScreen({
+        isVictory: false,
+        outcomeText: "GAME OVER",
+        badgeText: "TIME EXPIRED",
+        titleText: "Game Over — Time Ran Out!",
+        messageText: `Target completion reached ${pct}% before the countdown hit 0.0s. Retry to beat the clock.`,
+        reasonText: "LOSE CONDITION: COUNTDOWN TIMER EXPIRED (0.0s)",
+        tensionText: `${this.getPeakCableTensionPercent()}%`,
+        timeText: "0.0s",
+        nextButtonText: "Retry Level"
+      });
+    }
+
+    failCurrentLevelTimeout() {
+      this.failCurrentLevel("timeout");
+    }
+
+    failCurrentLevelCriticalTension(winchRig = null) {
+      this.failCurrentLevel("critical_tension", winchRig);
     }
 
     completeCurrentLevel() {
       if (this.levelCompleted || this.levelFailed) return;
       this.levelCompleted = true;
+      this.outcome = "victory";
+      this.loseReason = null;
+      this.failedWinchLabel = null;
       if (this.level === 1) {
         this.level1Completed = true;
       } else if (this.level === 2) {
@@ -4405,63 +4506,45 @@
       this.levelScore += timeBonus;
       this.score += timeBonus;
 
-      if (this.completionUi) {
-        if (this.completionUi.badgeEl) {
-          this.completionUi.badgeEl.textContent =
-            this.level >= 4
-              ? "PUZZLE COMPLETE"
-              : this.level === 3
-                ? "LEVEL 3 COMPLETE"
-                : this.level === 2
-                  ? "LEVEL 2 COMPLETE"
-                  : "LEVEL 1 COMPLETE";
-        }
-        if (this.completionUi.titleEl) {
-          this.completionUi.titleEl.textContent =
-            this.level >= 4
-              ? "Advanced Beam Puzzle Solved!"
-              : this.level === 3
-                ? "Moving Targets Synchronized!"
-                : this.level === 2
-                  ? "Dual Target Alignment Cleared!"
-                  : "Basic Beam Alignment Cleared!";
-        }
-        if (this.completionUi.messageEl) {
-          this.completionUi.messageEl.textContent =
-            this.level >= 4
-              ? "All 3 puzzle apertures synchronized within the countdown timer!"
-              : this.level === 3
-                ? "You tracked and timed both moving sky target apertures cleanly."
-                : this.level === 2
-                  ? "Your collimated beam locked cleanly onto both sky target apertures."
-                  : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.";
-        }
-        if (this.completionUi.angleEl) {
-          this.completionUi.angleEl.textContent = `${this.particleBeam.getBeamDegrees()}°`;
-        }
-        if (this.completionUi.focusEl) {
-          this.completionUi.focusEl.textContent = `${this.collimator.getFocusPercent()}%`;
-        }
-        if (this.completionUi.timeEl) {
-          this.completionUi.timeEl.textContent = `${this.levelElapsed.toFixed(1)}s`;
-        }
-        if (this.completionUi.scoreEl) {
-          this.completionUi.scoreEl.textContent = `${this.score}`;
-        }
-        if (this.completionUi.nextLevelBtn) {
-          this.completionUi.nextLevelBtn.textContent =
-            this.level >= 4
-              ? "Play Level 1"
-              : this.level === 3
-                ? "Enter Level 4"
-                : this.level === 2
-                  ? "Enter Level 3"
-                  : "Enter Level 2";
-        }
-        if (this.completionUi.modalEl) {
-          this.completionUi.modalEl.hidden = false;
-        }
-      }
+      this.showEndScreen({
+        isVictory: true,
+        outcomeText: "VICTORY",
+        badgeText:
+          this.level >= 4
+            ? "PUZZLE COMPLETE"
+            : this.level === 3
+              ? "LEVEL 3 COMPLETE"
+              : this.level === 2
+                ? "LEVEL 2 COMPLETE"
+                : "LEVEL 1 COMPLETE",
+        titleText:
+          this.level >= 4
+            ? "Victory — Beam Puzzle Solved!"
+            : this.level === 3
+              ? "Victory — Moving Targets Synchronized!"
+              : this.level === 2
+                ? "Victory — Dual Targets Aligned!"
+                : "Victory — Basic Beam Alignment Cleared!",
+        messageText:
+          this.level >= 4
+            ? "All 3 puzzle apertures synchronized within the countdown timer!"
+            : this.level === 3
+              ? "You tracked and locked both moving sky target apertures cleanly."
+              : this.level === 2
+                ? "Your collimated beam locked cleanly onto both sky target apertures."
+                : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.",
+        reasonText: "",
+        tensionText: `${this.getPeakCableTensionPercent()}%`,
+        timeText: `${this.levelElapsed.toFixed(1)}s`,
+        nextButtonText:
+          this.level >= 4
+            ? "Play Level 1"
+            : this.level === 3
+              ? "Enter Level 4"
+              : this.level === 2
+                ? "Enter Level 3"
+                : "Enter Level 2"
+      });
     }
 
     restartLevel() {
@@ -4472,6 +4555,9 @@
       this.awardedTargetIds.clear();
       this.levelCompleted = false;
       this.levelFailed = false;
+      this.outcome = "playing";
+      this.loseReason = null;
+      this.failedWinchLabel = null;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
       this.timeRemaining = this.getTimeLimitForLevel(this.level);
@@ -4572,6 +4658,13 @@
       }
       if (this.completionUi && this.completionUi.modalEl) {
         this.completionUi.modalEl.hidden = true;
+        if (this.completionUi.modalEl.classList) {
+          this.completionUi.modalEl.classList.remove("is-victory", "is-gameover");
+        }
+      }
+      if (this.completionUi && this.completionUi.reasonEl) {
+        this.completionUi.reasonEl.hidden = true;
+        this.completionUi.reasonEl.textContent = "";
       }
       this.updateHudForLevel();
       this.updateStatusText();
@@ -4732,16 +4825,25 @@
         const beamDeg = this.particleBeam.getBeamDegrees();
         const beamState = this.particleBeam.enabled ? `${beamDeg}°` : "OFF";
         const mode = this.collimator.getModeLabel();
-        const targetText = allLocked
-          ? "TARGET ALIGNED"
-          : targetState === "NEEDS_COLLIMATION"
-            ? "NARROW BEAM [N/V]"
-            : targetState === "BEAM_OFF"
-              ? "BEAM OFF [B]"
-              : totalTargets > 1
-                ? `ALIGN TARGETS (${lockedCount}/${totalTargets})`
-                : "ALIGN TO TARGET";
-        this.statusEl.textContent = `${targetText} · Beam ${beamState} (${mode})`;
+        if (this.levelFailed) {
+          this.statusEl.textContent =
+            this.loseReason === "critical_tension"
+              ? "GAME OVER · CRITICAL TENSION"
+              : "GAME OVER · TIME EXPIRED";
+        } else {
+          const targetText = this.levelCompleted
+            ? "VICTORY · TARGET ALIGNED"
+            : allLocked
+              ? "TARGET ALIGNED"
+              : targetState === "NEEDS_COLLIMATION"
+                ? "NARROW BEAM [N/V]"
+                : targetState === "BEAM_OFF"
+                  ? "BEAM OFF [B]"
+                  : totalTargets > 1
+                    ? `ALIGN TARGETS (${lockedCount}/${totalTargets})`
+                    : "ALIGN TO TARGET";
+          this.statusEl.textContent = `${targetText} · Beam ${beamState} (${mode})`;
+        }
       }
 
       if (this.collimatorUi) {
@@ -4988,17 +5090,22 @@
         }
       }
 
-      const allLocked =
-        this.targets.length > 0 && this.targets.every((t) => t.isLocked);
-      if (allLocked) {
-        this.completionHoldTimer += dt;
-        if (this.completionHoldTimer >= TARGET_CONFIG.completionHoldSeconds) {
-          this.completeCurrentLevel();
-        }
+      const criticalWinch = this.findCriticalTensionWinch();
+      if (criticalWinch) {
+        this.failCurrentLevelCriticalTension(criticalWinch);
       } else {
-        this.completionHoldTimer = Math.max(0, this.completionHoldTimer - dt * 2);
-        if (this.timeRemaining <= 0) {
-          this.failCurrentLevelTimeout();
+        const allLocked =
+          this.targets.length > 0 && this.targets.every((t) => t.isLocked);
+        if (allLocked) {
+          this.completionHoldTimer += dt;
+          if (this.completionHoldTimer >= TARGET_CONFIG.completionHoldSeconds) {
+            this.completeCurrentLevel();
+          }
+        } else {
+          this.completionHoldTimer = Math.max(0, this.completionHoldTimer - dt * 2);
+          if (this.timeRemaining <= 0) {
+            this.failCurrentLevelTimeout();
+          }
         }
       }
 

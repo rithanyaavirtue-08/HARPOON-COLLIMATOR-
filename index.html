@@ -16,7 +16,7 @@
         <div class="hud-card">
           <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
           <h1 id="hudTitle" class="hud-title">Level 1: Basic Beam Alignment</h1>
-          <p id="hudSubtitle" class="hud-subtitle">Phase 18 · Advanced Beam Puzzle, Timer &amp; Score</p>
+          <p id="hudSubtitle" class="hud-subtitle">Phase 19 · Win &amp; Lose System (Victory &amp; Game Over)</p>
         </div>
 
         <div id="missionStatsCard" class="mission-stats" aria-label="Mission Timer and Score">
@@ -145,11 +145,13 @@
 
     <section id="completionModal" class="completion-modal" role="dialog" aria-modal="true" aria-labelledby="completionTitle" hidden>
       <div class="completion-card">
+        <span id="completionOutcome" class="outcome-pill">VICTORY</span>
         <span id="completionBadge" class="banner-badge">LEVEL 1 COMPLETE</span>
         <h2 id="completionTitle" class="completion-title">Basic Beam Alignment Cleared!</h2>
         <p id="completionMessage" class="completion-message">
           Your collimated particle beam locked cleanly onto the target aperture.
         </p>
+        <p id="gameOverReason" class="gameover-reason" hidden></p>
 
         <div class="completion-stats">
           <div class="stat-box">
@@ -161,7 +163,11 @@
             <strong id="statFocus" class="stat-value">0%</strong>
           </div>
           <div class="stat-box">
-            <span class="stat-label">CLEAR TIME</span>
+            <span class="stat-label">TENSION</span>
+            <strong id="statTension" class="stat-value">0%</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">TIME</span>
             <strong id="statTime" class="stat-value">0.0s</strong>
           </div>
           <div class="stat-box">
