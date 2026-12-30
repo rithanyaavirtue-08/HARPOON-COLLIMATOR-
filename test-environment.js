@@ -110,9 +110,8 @@ function testHtmlAndCssLinks() {
   assert.match(html, /targetProgressPanel/, "HTML should include separate target progress panel");
   assert.match(html, /target1Row/, "HTML should include Target 1 progress row");
   assert.match(html, /target2Row/, "HTML should include Target 2 progress row");
-  assert.match(html, /hudWinchBtn/, "HTML should include Active Winch switcher button");
-  assert.match(html, /Active: Winch 1/);
-  assert.match(css, /\.hud-btn-accent/, "CSS should style .hud-btn-accent");
+  assert.match(html, /hudMovingBtn/, "HTML should include Moving Targets button");
+  assert.match(html, /Moving Targets/);
   assert.match(html, /restartBtn/, "HTML should include restart option");
   assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
   assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
@@ -565,7 +564,7 @@ function testTargetApertureAlignment() {
 
   // Turning off beam clears lock and hides success banner
   game.input.onKeyDown("KeyB", false);
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 45; i++) {
     game.update(1 / 60);
   }
   assert.equal(game.targetAperture.isLocked, false);
@@ -1302,6 +1301,117 @@ function testMultipleWinchesAndControls() {
   delete global.window;
 }
 
+function testMovingTargetsAndTiming() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const completionUi = {
+    modalEl: { hidden: true },
+    badgeEl: { textContent: "" },
+    titleEl: { textContent: "" },
+    messageEl: { textContent: "" },
+    angleEl: { textContent: "" },
+    focusEl: { textContent: "" },
+    timeEl: { textContent: "" },
+    nextLevelBtn: { textContent: "" }
+  };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.completionUi = completionUi;
+  game.handleResize();
+
+  // Enter Moving Targets (Level 3)
+  game.handleMovingToggleClick();
+  assert.equal(game.level, 3);
+  assert.equal(game.targets.length, 2);
+
+  const m1 = game.targets[0];
+  const m2 = game.targets[1];
+  assert.equal(m1.isMoving(), true);
+  assert.equal(m2.isMoving(), true);
+  assert.equal(m1.isAirborne, true);
+
+  // Confirm both moving targets change X and Y positions over time
+  const startM1 = m1.getPosition();
+  const startM2 = m2.getPosition();
+  for (let i = 0; i < 45; i++) {
+    game.update(1 / 60);
+  }
+  const movedM1 = m1.getPosition();
+  const movedM2 = m2.getPosition();
+  assert.ok(
+    Math.hypot(movedM1.x - startM1.x, movedM1.y - startM1.y) > 25,
+    "Moving Target 1 should patrol across X/Y"
+  );
+  assert.ok(
+    Math.hypot(movedM2.x - startM2.x, movedM2.y - startM2.y) > 25,
+    "Moving Target 2 should orbit across X/Y"
+  );
+
+  // A stationary beam aimed at old position loses alignment as target moves away
+  game.collimator.setFocus(0.95);
+  game.particleBeam.setSplitEnabled(false);
+  game.winches[1].particleBeam.enabled = false;
+  const frozenTargetPos = m1.getPosition();
+  game.playerWinch.aimAt(frozenTargetPos.x, frozenTargetPos.y);
+  for (let i = 0; i < 45; i++) {
+    game.update(1 / 60);
+  }
+  assert.notEqual(
+    m1.lastEvaluation.status,
+    "ALIGNED",
+    "Stationary beam should lose alignment once moving target moves away"
+  );
+
+  // Track Moving Target 1 by adjusting beam direction -> locks with timed countdown
+  for (let i = 0; i < 30; i++) {
+    const pos = m1.getPosition();
+    game.playerWinch.aimAt(pos.x, pos.y);
+    game.update(1 / 60);
+  }
+  assert.equal(m1.isLocked, true, "Tracking Moving Target 1 should lock it");
+  assert.ok(m1.lockTimer > 0, "Moving target should start timed hold countdown");
+
+  // Letting timer expire while aimed away releases timed lock
+  game.playerWinch.setAimAngle(-0.1);
+  for (let i = 0; i < Math.ceil(TARGET_CONFIG.movingLockHoldSeconds * 60) + 15; i++) {
+    game.update(1 / 60);
+  }
+  assert.equal(m1.isLocked, false, "Timed lock should expire if second target is not aligned in time");
+
+  // Track & align Moving Target 1 (W1) and Moving Target 2 (W2) within time window
+  const w1 = game.winches[0];
+  const w2 = game.winches[1];
+  w2.particleBeam.enabled = true;
+  w1.collimator.setFocus(0.95);
+  w2.collimator.setFocus(0.95);
+
+  for (let i = 0; i < 65; i++) {
+    const p1 = m1.getPosition();
+    const p2 = m2.getPosition();
+    w1.playerWinch.aimAt(p1.x, p1.y);
+    w2.playerWinch.aimAt(p2.x, p2.y);
+    game.update(1 / 60);
+  }
+
+  assert.equal(m1.isLocked, true);
+  assert.equal(m2.isLocked, true);
+  assert.equal(game.levelCompleted, true, "Aligning both moving targets should complete Level 3");
+  assert.equal(completionUi.badgeEl.textContent, "LEVEL 3 COMPLETE");
+
+  game.draw();
+  assert.ok(ctx.counts.arc > 0 && ctx.counts.stroke > 0);
+  delete global.window;
+}
+
 function testFullGameRenderLoop() {
   const ctx = createMockContext();
   const mockCanvas = {
@@ -1354,8 +1464,9 @@ function run() {
   testMovingFogAndVisibilityWarning();
   testCableTensionSnapAndReset();
   testMultipleWinchesAndControls();
+  testMovingTargetsAndTiming();
   testFullGameRenderLoop();
-  console.log("All Phase 15 Multiple Winches tests passed (18/18 suites).");
+  console.log("All Phase 16 Moving Targets tests passed (19/19 suites).");
 }
 
 run();

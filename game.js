@@ -2858,16 +2858,20 @@
     apertureRadius: 24,
     alignTolerancePx: 18,
     level2AlignTolerancePx: 15,
+    level3AlignTolerancePx: 16,
     requiredFocus: 0.65,
     level2RequiredFocus: 0.72,
+    level3RequiredFocus: 0.72,
     lockChargeRate: 5.5,
+    movingLockChargeRate: 3.4,
     lockDecayRate: 3.5,
+    movingLockHoldSeconds: 7.5,
     completionHoldSeconds: 0.45
   };
 
   /**
-   * Optical target aperture mounted on Cloud Dock structures that evaluates
-   * whether the player's particle beam is aimed and collimated narrowly enough.
+   * Optical target aperture mounted on Cloud Dock structures or flying along
+   * sky patrol paths that evaluates beam alignment, collimation, and timing.
    */
   class TargetAperture {
     constructor(dock, config = 1) {
@@ -2882,9 +2886,20 @@
         opts.label ||
         (this.level >= 2 ? "SKY RELAY TARGET" : "TARGET APERTURE");
       this.latchOnLock = Boolean(opts.latchOnLock);
+      this.isAirborne = Boolean(opts.isAirborne);
+      this.moveAmpX = opts.moveAmpX || 0;
+      this.moveFreqX = opts.moveFreqX || 0.8;
+      this.moveAmpY = opts.moveAmpY || 0;
+      this.moveFreqY = opts.moveFreqY || 1.2;
+      this.phase = opts.phase || 0;
+      this.lockHoldSeconds = opts.lockHoldSeconds || 0;
+      this.requiredFocusOverride = opts.requiredFocus || null;
+
       this.elapsed = 0;
       this.lockProgress = 0;
+      this.lockTimer = 0;
       this.isLocked = false;
+      this.motionTrail = [];
       this.lastEvaluation = {
         status: "ALIGN_AIM",
         isAligned: false,
@@ -2904,7 +2919,9 @@
 
     reset() {
       this.lockProgress = 0;
+      this.lockTimer = 0;
       this.isLocked = false;
+      this.motionTrail = [];
       this.lastEvaluation = {
         status: "ALIGN_AIM",
         isAligned: false,
@@ -2915,23 +2932,56 @@
       };
     }
 
+    isMoving() {
+      return this.moveAmpX > 0 || this.moveAmpY > 0;
+    }
+
     getProgressPercent() {
       return Math.round(this.lockProgress * 100);
     }
 
     getRequiredFocus() {
+      if (this.requiredFocusOverride !== null) {
+        return this.requiredFocusOverride;
+      }
+      if (this.level >= 3) return TARGET_CONFIG.level3RequiredFocus;
       return this.level >= 2
         ? TARGET_CONFIG.level2RequiredFocus
         : TARGET_CONFIG.requiredFocus;
     }
 
     getAlignTolerance() {
+      if (this.level >= 3) return TARGET_CONFIG.level3AlignTolerancePx;
       return this.level >= 2
         ? TARGET_CONFIG.level2AlignTolerancePx
         : TARGET_CONFIG.alignTolerancePx;
     }
 
-    getPosition() {
+    getPositionAtTime(timeSec) {
+      if (this.placement === "skyPatrol") {
+        const cx = this.dock.width * 0.48;
+        const cy = this.dock.height * 0.28;
+        const dx =
+          Math.cos(timeSec * this.moveFreqX + this.phase) *
+          (this.dock.width * this.moveAmpX);
+        const dy =
+          Math.sin(timeSec * this.moveFreqY + this.phase) *
+          (this.dock.height * this.moveAmpY);
+        return { x: cx + dx, y: cy + dy, baseY: cy + dy };
+      }
+
+      if (this.placement === "stormOrbit") {
+        const cx = this.dock.width * 0.72;
+        const cy = this.dock.height * 0.3;
+        const dx =
+          Math.sin(timeSec * this.moveFreqX + this.phase) *
+          (this.dock.width * this.moveAmpX);
+        const dy =
+          Math.sin(timeSec * this.moveFreqY + this.phase) *
+          (this.dock.height * this.moveAmpY);
+        return { x: cx + dx, y: cy + dy, baseY: cy + dy };
+      }
+
       if (this.placement === "northFloat") {
         const northFloat =
           this.dock.floatingPlatforms[0] || this.dock.platforms[0];
@@ -2942,7 +2992,7 @@
             baseY: this.dock.height * 0.26
           };
         }
-        const bob = Math.cos(this.elapsed * 1.15) * 8;
+        const bob = Math.cos(timeSec * 1.15) * 8;
         return {
           x: northFloat.cx,
           y: northFloat.y - TARGET_CONFIG.floatPylonHeight + bob,
@@ -2961,7 +3011,7 @@
             baseY: this.dock.height * 0.58
           };
         }
-        const bob = Math.sin(this.elapsed * 1.35) * 14;
+        const bob = Math.sin(timeSec * 1.35) * 14;
         return {
           x: relay.cx,
           y: relay.y - TARGET_CONFIG.level2PylonHeight + bob,
@@ -2982,6 +3032,10 @@
         y: receiver.y - TARGET_CONFIG.pylonHeight,
         baseY: receiver.y
       };
+    }
+
+    getPosition() {
+      return this.getPositionAtTime(this.elapsed);
     }
 
     evaluatePathway(beam, origin, angle, pathwayId = 1) {
@@ -3122,16 +3176,43 @@
       this.elapsed += dt;
       this.lastEvaluation = this.evaluateAlignment(beamOrList, origin);
 
+      if (this.isMoving()) {
+        const currentPos = this.getPosition();
+        const last = this.motionTrail[this.motionTrail.length - 1];
+        if (
+          !last ||
+          Math.hypot(currentPos.x - last.x, currentPos.y - last.y) > 8
+        ) {
+          this.motionTrail.push({ x: currentPos.x, y: currentPos.y });
+          if (this.motionTrail.length > 8) {
+            this.motionTrail.shift();
+          }
+        }
+      }
+
       if (this.latchOnLock && this.isLocked) {
+        if (this.lockHoldSeconds > 0) {
+          if (this.lastEvaluation.isAligned) {
+            this.lockTimer = this.lockHoldSeconds;
+          } else {
+            this.lockTimer -= dt;
+            if (this.lockTimer <= 0) {
+              this.lockTimer = 0;
+              this.isLocked = false;
+              this.lockProgress = 0;
+              return;
+            }
+          }
+        }
         this.lockProgress = 1;
         return;
       }
 
+      const chargeRate = this.isMoving()
+        ? TARGET_CONFIG.movingLockChargeRate
+        : TARGET_CONFIG.lockChargeRate;
       if (this.lastEvaluation.isAligned) {
-        this.lockProgress = Math.min(
-          1,
-          this.lockProgress + TARGET_CONFIG.lockChargeRate * dt
-        );
+        this.lockProgress = Math.min(1, this.lockProgress + chargeRate * dt);
       } else {
         this.lockProgress = Math.max(
           0,
@@ -3140,6 +3221,9 @@
       }
 
       this.isLocked = this.lockProgress >= 1;
+      if (this.isLocked && this.lockHoldSeconds > 0) {
+        this.lockTimer = this.lockHoldSeconds;
+      }
     }
 
     draw(ctx, visibility = 1) {
@@ -3153,21 +3237,61 @@
       ctx.save();
       ctx.globalAlpha = visAlpha;
 
-      // Receiver pylon base & mast mounted on Dock C
-      ctx.fillStyle = "#263f59";
-      ctx.fillRect(pos.x - 14, pos.baseY - 12, 28, 12);
-      ctx.fillStyle = "#345373";
-      ctx.fillRect(pos.x - 5, pos.y + radius, 10, pos.baseY - (pos.y + radius) - 10);
+      // Dashed patrol track & wake trail for moving target apertures
+      if (this.isMoving()) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(145, 224, 255, 0.24)";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([5, 6]);
+        ctx.beginPath();
+        const steps = 28;
+        const cycle = (Math.PI * 2) / Math.max(0.2, this.moveFreqX);
+        for (let s = 0; s <= steps; s++) {
+          const pt = this.getPositionAtTime((s / steps) * cycle);
+          if (s === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-      // Brass support struts
-      ctx.strokeStyle = "#d49b56";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(pos.x - 10, pos.baseY - 12);
-      ctx.lineTo(pos.x - 4, pos.baseY - 34);
-      ctx.moveTo(pos.x + 10, pos.baseY - 12);
-      ctx.lineTo(pos.x + 4, pos.baseY - 34);
-      ctx.stroke();
+        for (let i = 0; i < this.motionTrail.length; i++) {
+          const trail = this.motionTrail[i];
+          const tAlpha = ((i + 1) / this.motionTrail.length) * 0.28;
+          ctx.fillStyle = `rgba(126, 234, 255, ${tAlpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(trail.x, trail.y, 4 + i * 0.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      if (this.isAirborne) {
+        // Hovering wing stabilizers & thruster pods on airborne moving targets
+        ctx.fillStyle = "#2b4664";
+        ctx.fillRect(pos.x - radius - 8, pos.y - 4, 10, 8);
+        ctx.fillRect(pos.x + radius - 2, pos.y - 4, 10, 8);
+        ctx.fillStyle = "rgba(116, 234, 255, 0.85)";
+        ctx.beginPath();
+        ctx.arc(pos.x - radius - 3, pos.y + 7, 3.2, 0, Math.PI * 2);
+        ctx.arc(pos.x + radius + 3, pos.y + 7, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Receiver pylon base & mast mounted on Cloud Dock platform
+        ctx.fillStyle = "#263f59";
+        ctx.fillRect(pos.x - 14, pos.baseY - 12, 28, 12);
+        ctx.fillStyle = "#345373";
+        ctx.fillRect(pos.x - 5, pos.y + radius, 10, pos.baseY - (pos.y + radius) - 10);
+
+        // Brass support struts
+        ctx.strokeStyle = "#d49b56";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pos.x - 10, pos.baseY - 12);
+        ctx.lineTo(pos.x - 4, pos.baseY - 34);
+        ctx.moveTo(pos.x + 10, pos.baseY - 12);
+        ctx.lineTo(pos.x + 4, pos.baseY - 34);
+        ctx.stroke();
+      }
 
       // Outer resonance glow depending on alignment state
       const glowRadius = this.isLocked ? 44 * pulse : evalState.isCrossing ? 34 : 28;
@@ -3247,15 +3371,19 @@
         ctx.stroke();
       }
 
-      // Label above target aperture (fades further in dense fog)
+      // Label above target aperture (with timed hold countdown when moving)
       const pct = this.getProgressPercent();
+      const timerSuffix =
+        this.isLocked && this.lockHoldSeconds > 0
+          ? ` (${Math.max(0, this.lockTimer).toFixed(1)}s)`
+          : "";
       ctx.globalAlpha = Math.max(0.15, clampedVis);
       ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
       ctx.fillStyle = this.isLocked ? "#9affdf" : "rgba(232, 246, 255, 0.9)";
       ctx.textAlign = "center";
       ctx.fillText(
         this.isLocked
-          ? `${this.label} · LOCKED`
+          ? `${this.label} · LOCKED${timerSuffix}`
           : pct > 0
             ? `${this.label} · ${pct}%`
             : this.label,
@@ -3769,6 +3897,7 @@
       this.targetAperture = this.targets[0];
       this.input = new InputController();
       this.level1Completed = false;
+      this.level2Completed = false;
       this.levelCompleted = false;
       this.completionHoldTimer = 0;
       this.levelElapsed = 0;
@@ -3783,6 +3912,7 @@
       this.hudSubtitleEl = null;
       this.hudRestartBtn = null;
       this.hudDualBtn = null;
+      this.hudMovingBtn = null;
       this.hudSplitBtn = null;
       this.hudWinchBtn = null;
       this.pathwayStatsEl = null;
@@ -3830,6 +3960,7 @@
         this.hudSubtitleEl = document.getElementById("hudSubtitle");
         this.hudRestartBtn = document.getElementById("hudRestartBtn");
         this.hudDualBtn = document.getElementById("hudDualBtn");
+        this.hudMovingBtn = document.getElementById("hudMovingBtn");
         this.hudSplitBtn = document.getElementById("hudSplitBtn");
         this.hudWinchBtn = document.getElementById("hudWinchBtn");
         this.completionUi = {
@@ -3857,6 +3988,7 @@
       this.restartLevel = this.restartLevel.bind(this);
       this.handleNextLevelClick = this.handleNextLevelClick.bind(this);
       this.handleDualToggleClick = this.handleDualToggleClick.bind(this);
+      this.handleMovingToggleClick = this.handleMovingToggleClick.bind(this);
       this.handleSplitToggleClick = this.handleSplitToggleClick.bind(this);
       this.handleWinchSwitchClick = this.handleWinchSwitchClick.bind(this);
       this.frame = this.frame.bind(this);
@@ -3903,7 +4035,39 @@
     }
 
     buildTargetsForLevel(level) {
-      if (level >= 2) {
+      if (level >= 3) {
+        return [
+          new TargetAperture(this.cloudDock, {
+            id: "target-1",
+            label: "MOVING 1 · SKY PATROL",
+            placement: "skyPatrol",
+            level: 3,
+            isAirborne: true,
+            moveAmpX: 0.14,
+            moveFreqX: 0.75,
+            moveAmpY: 0.06,
+            moveFreqY: 1.35,
+            phase: 0,
+            latchOnLock: true,
+            lockHoldSeconds: TARGET_CONFIG.movingLockHoldSeconds
+          }),
+          new TargetAperture(this.cloudDock, {
+            id: "target-2",
+            label: "MOVING 2 · STORM ORBIT",
+            placement: "stormOrbit",
+            level: 3,
+            isAirborne: true,
+            moveAmpX: 0.11,
+            moveFreqX: 0.95,
+            moveAmpY: 0.08,
+            moveFreqY: 1.9,
+            phase: 0.4,
+            latchOnLock: true,
+            lockHoldSeconds: TARGET_CONFIG.movingLockHoldSeconds
+          })
+        ];
+      }
+      if (level === 2) {
         return [
           new TargetAperture(this.cloudDock, {
             id: "target-1",
@@ -3949,6 +4113,9 @@
       if (this.hudDualBtn) {
         this.hudDualBtn.addEventListener("click", this.handleDualToggleClick);
       }
+      if (this.hudMovingBtn) {
+        this.hudMovingBtn.addEventListener("click", this.handleMovingToggleClick);
+      }
       if (this.hudSplitBtn) {
         this.hudSplitBtn.addEventListener("click", this.handleSplitToggleClick);
       }
@@ -3986,9 +4153,21 @@
       }
     }
 
+    handleMovingToggleClick() {
+      if (this.level < 3) {
+        this.level1Completed = true;
+        this.level2Completed = true;
+        this.enterLevel3();
+      } else {
+        this.enterLevel1();
+      }
+    }
+
     handleNextLevelClick() {
       if (this.level === 1 && this.level1Completed) {
         this.enterLevel2();
+      } else if (this.level === 2 && this.level2Completed) {
+        this.enterLevel3();
       } else {
         this.enterLevel1();
       }
@@ -3997,30 +4176,35 @@
     updateHudForLevel() {
       if (this.hudTitleEl) {
         this.hudTitleEl.textContent =
-          this.level >= 2
-            ? "Level 2: Dual Target System"
-            : "Level 1: Basic Beam Alignment";
+          this.level >= 3
+            ? "Level 3: Moving Targets"
+            : this.level === 2
+              ? "Level 2: Dual Target System"
+              : "Level 1: Basic Beam Alignment";
       }
       if (this.hudSubtitleEl) {
         this.hudSubtitleEl.textContent =
-          this.level >= 2
-            ? "Phase 15 · Multiple Winches, Dual Targets & Fog"
-            : "Phase 15 · Multiple Winches & Independent Controls";
+          this.level >= 3
+            ? "Phase 16 · Track Moving Apertures & Time Your Lock"
+            : this.level === 2
+              ? "Phase 15 · Multiple Winches, Dual Targets & Fog"
+              : "Phase 16 · Moving Targets & Timed Beam Tracking";
       }
       if (this.hudWinchBtn) {
         this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
       }
       if (this.hudDualBtn) {
         this.hudDualBtn.textContent =
-          this.level >= 2 ? "Level 1" : "Dual Targets";
+          this.level === 2 ? "Level 1" : "Dual Targets";
+      }
+      if (this.hudMovingBtn) {
+        this.hudMovingBtn.textContent =
+          this.level >= 3 ? "Level 1" : "Moving Targets";
       }
       if (this.hudSplitBtn) {
         this.hudSplitBtn.textContent = this.particleBeam.splitEnabled
           ? "Single Beam"
           : "Split Beam";
-      }
-      if (this.hudWinchBtn) {
-        this.hudWinchBtn.textContent = `Active: Winch ${this.activeWinchIndex + 1}`;
       }
     }
 
@@ -4029,24 +4213,34 @@
       this.levelCompleted = true;
       if (this.level === 1) {
         this.level1Completed = true;
+      } else if (this.level === 2) {
+        this.level2Completed = true;
       }
 
       if (this.completionUi) {
         if (this.completionUi.badgeEl) {
           this.completionUi.badgeEl.textContent =
-            this.level >= 2 ? "LEVEL 2 COMPLETE" : "LEVEL 1 COMPLETE";
+            this.level >= 3
+              ? "LEVEL 3 COMPLETE"
+              : this.level === 2
+                ? "LEVEL 2 COMPLETE"
+                : "LEVEL 1 COMPLETE";
         }
         if (this.completionUi.titleEl) {
           this.completionUi.titleEl.textContent =
-            this.level >= 2
-              ? "Dual Target Alignment Cleared!"
-              : "Basic Beam Alignment Cleared!";
+            this.level >= 3
+              ? "Moving Targets Synchronized!"
+              : this.level === 2
+                ? "Dual Target Alignment Cleared!"
+                : "Basic Beam Alignment Cleared!";
         }
         if (this.completionUi.messageEl) {
           this.completionUi.messageEl.textContent =
-            this.level >= 2
-              ? "Your collimated beam locked cleanly onto both sky target apertures."
-              : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.";
+            this.level >= 3
+              ? "You tracked and timed both moving sky target apertures cleanly."
+              : this.level === 2
+                ? "Your collimated beam locked cleanly onto both sky target apertures."
+                : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.";
         }
         if (this.completionUi.angleEl) {
           this.completionUi.angleEl.textContent = `${this.particleBeam.getBeamDegrees()}°`;
@@ -4059,7 +4253,11 @@
         }
         if (this.completionUi.nextLevelBtn) {
           this.completionUi.nextLevelBtn.textContent =
-            this.level >= 2 ? "Play Level 1" : "Enter Level 2";
+            this.level >= 3
+              ? "Play Level 1"
+              : this.level === 2
+                ? "Enter Level 3"
+                : "Enter Level 2";
         }
         if (this.completionUi.modalEl) {
           this.completionUi.modalEl.hidden = false;
@@ -4190,6 +4388,20 @@
       this.targets = this.buildTargetsForLevel(2);
       this.targetAperture = this.targets[0];
       this.particleBeam.setSplitEnabled(true);
+      this.restartLevel();
+      return true;
+    }
+
+    enterLevel3() {
+      if (!this.level2Completed && !this.level1Completed) {
+        return false;
+      }
+      this.level = 3;
+      this.targets = this.buildTargetsForLevel(3);
+      this.targetAperture = this.targets[0];
+      for (const rig of this.winches) {
+        rig.particleBeam.setSplitEnabled(true);
+      }
       this.restartLevel();
       return true;
     }
@@ -4463,6 +4675,8 @@
         if (this.input.consumeNextLevel()) {
           if (this.level === 1 && this.level1Completed) {
             this.enterLevel2();
+          } else if (this.level === 2 && this.level2Completed) {
+            this.enterLevel3();
           } else {
             this.enterLevel1();
           }
