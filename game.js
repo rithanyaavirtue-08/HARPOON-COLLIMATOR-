@@ -87,6 +87,17 @@
       this.populateClouds();
     }
 
+    reset() {
+      this.enabled = true;
+      this.deflectionOffset = 0;
+      this.spawnTimer = 0;
+      this.ringTimer = 0;
+      this.surge = 0;
+      this.particles = [];
+      this.nozzleRings = [];
+      this.seedInitialParticles();
+    }
+
     resize(width, height) {
       const prevWidth = this.width || width;
       const prevHeight = this.height || height;
@@ -298,6 +309,17 @@
       this.updateDimensions(width, height);
     }
 
+    reset() {
+      this.enabled = true;
+      this.deflectionOffset = 0;
+      this.spawnTimer = 0;
+      this.ringTimer = 0;
+      this.surge = 0;
+      this.particles = [];
+      this.nozzleRings = [];
+      this.seedInitialParticles();
+    }
+
     resize(width, height) {
       const prevWidth = this.width || width;
       const ratioX = this.x / prevWidth;
@@ -484,6 +506,17 @@
       this.platforms = [];
       this.bridges = [];
       this.layout();
+    }
+
+    reset() {
+      this.enabled = true;
+      this.deflectionOffset = 0;
+      this.spawnTimer = 0;
+      this.ringTimer = 0;
+      this.surge = 0;
+      this.particles = [];
+      this.nozzleRings = [];
+      this.seedInitialParticles();
     }
 
     resize(width, height) {
@@ -886,6 +919,20 @@
       this.syncPositionToDock();
     }
 
+    reset() {
+      this.progress = 0.08;
+      this.vx = 0;
+      this.facing = 1;
+      this.aimAngle = -Math.PI / 4;
+      this.aimMode = "keyboard";
+      this.spoolAngle = 0;
+      this.wheelAngle = 0;
+      this.walkPhase = 0;
+      this.reeling = false;
+      this.payingOut = false;
+      this.syncPositionToDock();
+    }
+
     syncPositionToDock() {
       const bounds = this.dock.getPlayableBounds();
       const span = Math.max(1, bounds.maxX - bounds.minX);
@@ -1258,6 +1305,14 @@
       this.slack = CABLE_CONFIG.defaultSlack;
       this.elapsed = 0;
       this.nodes = [];
+      this.pulses = [];
+      this.isReeling = false;
+      this.isSlackening = false;
+      this.resetToEndpoints();
+    }
+
+    reset() {
+      this.slack = CABLE_CONFIG.defaultSlack;
       this.pulses = [];
       this.isReeling = false;
       this.isSlackening = false;
@@ -1672,6 +1727,17 @@
       this.seedInitialParticles();
     }
 
+    reset() {
+      this.enabled = true;
+      this.deflectionOffset = 0;
+      this.spawnTimer = 0;
+      this.ringTimer = 0;
+      this.surge = 0;
+      this.particles = [];
+      this.nozzleRings = [];
+      this.seedInitialParticles();
+    }
+
     resize(width, height) {
       this.width = width;
       this.height = height;
@@ -1976,20 +2042,25 @@
 
   const TARGET_CONFIG = {
     pylonHeight: 108,
+    level2PylonHeight: 168,
     apertureRadius: 24,
     alignTolerancePx: 18,
+    level2AlignTolerancePx: 14,
     requiredFocus: 0.65,
+    level2RequiredFocus: 0.75,
     lockChargeRate: 5.5,
-    lockDecayRate: 3.5
+    lockDecayRate: 3.5,
+    completionHoldSeconds: 0.45
   };
 
   /**
-   * Optical target aperture mounted on Dock C that evaluates whether the
-   * player's particle beam is aimed accurately and collimated narrowly enough.
+   * Optical target aperture mounted on Dock C (Level 1) or Dock B Sky Relay (Level 2)
+   * that evaluates whether the player's particle beam is aimed and collimated.
    */
   class TargetAperture {
-    constructor(dock) {
+    constructor(dock, level = 1) {
       this.dock = dock;
+      this.level = level;
       this.elapsed = 0;
       this.lockProgress = 0;
       this.isLocked = false;
@@ -2003,7 +2074,56 @@
       };
     }
 
+    setLevel(level) {
+      this.level = level;
+      this.reset();
+    }
+
+    reset() {
+      this.lockProgress = 0;
+      this.isLocked = false;
+      this.lastEvaluation = {
+        status: "ALIGN_AIM",
+        isAligned: false,
+        isCrossing: false,
+        proj: 0,
+        perpDist: Infinity,
+        beamHalfWidth: 0
+      };
+    }
+
+    getRequiredFocus() {
+      return this.level >= 2
+        ? TARGET_CONFIG.level2RequiredFocus
+        : TARGET_CONFIG.requiredFocus;
+    }
+
+    getAlignTolerance() {
+      return this.level >= 2
+        ? TARGET_CONFIG.level2AlignTolerancePx
+        : TARGET_CONFIG.alignTolerancePx;
+    }
+
     getPosition() {
+      if (this.level >= 2) {
+        const relay =
+          this.dock.platforms[1] ||
+          this.dock.platforms[this.dock.platforms.length - 1];
+        if (!relay) {
+          return {
+            x: this.dock.width * 0.5,
+            y: this.dock.height * 0.34,
+            baseY: this.dock.height * 0.58
+          };
+        }
+        const bob = Math.sin(this.elapsed * 1.35) * 14;
+        return {
+          x: relay.cx,
+          y: relay.y - TARGET_CONFIG.level2PylonHeight + bob,
+          baseY: relay.y
+        };
+      }
+
       const receiver = this.dock.platforms[this.dock.platforms.length - 1];
       if (!receiver) {
         return {
@@ -2031,6 +2151,8 @@
       const beamHalfWidth =
         beam.collimator.getStartHalfWidth() +
         Math.tan(beam.collimator.getSpreadAngle()) * Math.max(0, proj);
+      const requiredFocus = this.getRequiredFocus();
+      const alignTolerance = this.getAlignTolerance();
 
       if (!beam.enabled) {
         return {
@@ -2043,13 +2165,13 @@
         };
       }
 
-      const withinAngle = perpDist <= TARGET_CONFIG.alignTolerancePx;
+      const withinAngle = perpDist <= alignTolerance;
       const isCrossing =
         proj > 0 &&
         proj <= beamLen &&
         perpDist <= TARGET_CONFIG.apertureRadius + beamHalfWidth * 0.65;
 
-      if (proj <= 0 || !isCrossing && !withinAngle) {
+      if (proj <= 0 || (!isCrossing && !withinAngle)) {
         return {
           status: "ALIGN_AIM",
           isAligned: false,
@@ -2063,7 +2185,7 @@
       if (proj > beamLen) {
         return {
           status:
-            beam.collimator.focus < TARGET_CONFIG.requiredFocus
+            beam.collimator.focus < requiredFocus
               ? "NEEDS_COLLIMATION"
               : "OUT_OF_RANGE",
           isAligned: false,
@@ -2074,7 +2196,7 @@
         };
       }
 
-      if (beam.collimator.focus < TARGET_CONFIG.requiredFocus) {
+      if (beam.collimator.focus < requiredFocus) {
         return {
           status: "NEEDS_COLLIMATION",
           isAligned: false,
@@ -2232,7 +2354,11 @@
       ctx.fillStyle = this.isLocked ? "#9affdf" : "rgba(232, 246, 255, 0.9)";
       ctx.textAlign = "center";
       ctx.fillText(
-        this.isLocked ? "TARGET LOCKED" : "TARGET APERTURE",
+        this.isLocked
+          ? "TARGET LOCKED"
+          : this.level >= 2
+            ? "SKY RELAY TARGET"
+            : "TARGET APERTURE",
         pos.x,
         pos.y - radius - 14
       );
@@ -2252,6 +2378,8 @@
       this.beamToggleQueued = false;
       this.beamResetQueued = false;
       this.collimatorToggleQueued = false;
+      this.nextLevelQueued = false;
+      this.restartQueued = false;
       this.pointer = {
         x: 0,
         y: 0,
@@ -2274,6 +2402,12 @@
       }
       if (code === "KeyV" && !repeat) {
         this.collimatorToggleQueued = true;
+      }
+      if (code === "Enter" && !repeat) {
+        this.nextLevelQueued = true;
+      }
+      if (code === "Backspace" && !repeat) {
+        this.restartQueued = true;
       }
     }
 
@@ -2302,6 +2436,18 @@
     consumeCollimatorToggle() {
       if (!this.collimatorToggleQueued) return false;
       this.collimatorToggleQueued = false;
+      return true;
+    }
+
+    consumeNextLevel() {
+      if (!this.nextLevelQueued) return false;
+      this.nextLevelQueued = false;
+      return true;
+    }
+
+    consumeRestart() {
+      if (!this.restartQueued) return false;
+      this.restartQueued = false;
       return true;
     }
 
@@ -2402,9 +2548,20 @@
       );
       this.targetAperture = new TargetAperture(this.cloudDock);
       this.input = new InputController();
+      this.level = 1;
+      this.level1Completed = false;
+      this.levelCompleted = false;
+      this.completionHoldTimer = 0;
+      this.levelElapsed = 0;
+
       this.collimatorUi = null;
       this.alignmentBannerEl = null;
       this.alignmentDetailEl = null;
+      this.hudTitleEl = null;
+      this.hudSubtitleEl = null;
+      this.hudRestartBtn = null;
+      this.completionUi = null;
+
       if (typeof document !== "undefined") {
         this.collimatorUi = {
           modeEl: document.getElementById("collimatorMode"),
@@ -2413,6 +2570,20 @@
         };
         this.alignmentBannerEl = document.getElementById("alignmentBanner");
         this.alignmentDetailEl = document.getElementById("alignmentDetail");
+        this.hudTitleEl = document.getElementById("hudTitle");
+        this.hudSubtitleEl = document.getElementById("hudSubtitle");
+        this.hudRestartBtn = document.getElementById("hudRestartBtn");
+        this.completionUi = {
+          modalEl: document.getElementById("completionModal"),
+          badgeEl: document.getElementById("completionBadge"),
+          titleEl: document.getElementById("completionTitle"),
+          messageEl: document.getElementById("completionMessage"),
+          angleEl: document.getElementById("statBeamAngle"),
+          focusEl: document.getElementById("statFocus"),
+          timeEl: document.getElementById("statTime"),
+          restartBtn: document.getElementById("restartBtn"),
+          nextLevelBtn: document.getElementById("nextLevelBtn")
+        };
       }
       this.lastTimestamp = 0;
 
@@ -2424,11 +2595,14 @@
       this.handlePointerUp = this.handlePointerUp.bind(this);
       this.handleContextMenu = this.handleContextMenu.bind(this);
       this.handleWheel = this.handleWheel.bind(this);
+      this.restartLevel = this.restartLevel.bind(this);
+      this.handleNextLevelClick = this.handleNextLevelClick.bind(this);
       this.frame = this.frame.bind(this);
     }
 
     start() {
       this.handleResize();
+      this.updateHudForLevel();
       window.addEventListener("resize", this.handleResize);
       window.addEventListener("keydown", this.handleKeyDown);
       window.addEventListener("keyup", this.handleKeyUp);
@@ -2437,7 +2611,126 @@
       this.canvas.addEventListener("contextmenu", this.handleContextMenu);
       window.addEventListener("pointerup", this.handlePointerUp);
       this.canvas.addEventListener("wheel", this.handleWheel, { passive: true });
+      if (this.hudRestartBtn) {
+        this.hudRestartBtn.addEventListener("click", this.restartLevel);
+      }
+      if (this.completionUi && this.completionUi.restartBtn) {
+        this.completionUi.restartBtn.addEventListener("click", this.restartLevel);
+      }
+      if (this.completionUi && this.completionUi.nextLevelBtn) {
+        this.completionUi.nextLevelBtn.addEventListener(
+          "click",
+          this.handleNextLevelClick
+        );
+      }
       requestAnimationFrame(this.frame);
+    }
+
+    handleNextLevelClick() {
+      if (this.level === 1 && this.level1Completed) {
+        this.enterLevel2();
+      } else {
+        this.enterLevel1();
+      }
+    }
+
+    updateHudForLevel() {
+      if (this.hudTitleEl) {
+        this.hudTitleEl.textContent =
+          this.level >= 2
+            ? "Level 2: Dual-Angle Sky Alignment"
+            : "Level 1: Basic Beam Alignment";
+      }
+      if (this.hudSubtitleEl) {
+        this.hudSubtitleEl.textContent =
+          this.level >= 2
+            ? "Sky Relay Challenge · Tighter Collimation Required"
+            : "Phase 8 · Level 1 Completion & Level 2 Transition";
+      }
+    }
+
+    completeCurrentLevel() {
+      if (this.levelCompleted) return;
+      this.levelCompleted = true;
+      if (this.level === 1) {
+        this.level1Completed = true;
+      }
+
+      if (this.completionUi) {
+        if (this.completionUi.badgeEl) {
+          this.completionUi.badgeEl.textContent =
+            this.level >= 2 ? "LEVEL 2 COMPLETE" : "LEVEL 1 COMPLETE";
+        }
+        if (this.completionUi.titleEl) {
+          this.completionUi.titleEl.textContent =
+            this.level >= 2
+              ? "Sky Relay Alignment Cleared!"
+              : "Basic Beam Alignment Cleared!";
+        }
+        if (this.completionUi.messageEl) {
+          this.completionUi.messageEl.textContent =
+            this.level >= 2
+              ? "Your precision collimated beam locked onto the floating Sky Relay aperture."
+              : "Your collimated particle beam locked cleanly onto the Dock C Target Aperture.";
+        }
+        if (this.completionUi.angleEl) {
+          this.completionUi.angleEl.textContent = `${this.particleBeam.getBeamDegrees()}°`;
+        }
+        if (this.completionUi.focusEl) {
+          this.completionUi.focusEl.textContent = `${this.collimator.getFocusPercent()}%`;
+        }
+        if (this.completionUi.timeEl) {
+          this.completionUi.timeEl.textContent = `${this.levelElapsed.toFixed(1)}s`;
+        }
+        if (this.completionUi.nextLevelBtn) {
+          this.completionUi.nextLevelBtn.textContent =
+            this.level >= 2 ? "Play Level 1" : "Enter Level 2";
+        }
+        if (this.completionUi.modalEl) {
+          this.completionUi.modalEl.hidden = false;
+        }
+      }
+    }
+
+    restartLevel() {
+      this.levelCompleted = false;
+      this.completionHoldTimer = 0;
+      this.levelElapsed = 0;
+      this.input.keys.clear();
+      this.input.consumeNextLevel();
+      this.input.consumeRestart();
+
+      this.playerWinch.reset();
+      this.cable.reset();
+      this.collimator.setFocus(COLLIMATOR_CONFIG.defaultFocus);
+      this.particleBeam.reset();
+      this.targetAperture.reset();
+
+      if (this.alignmentBannerEl) {
+        this.alignmentBannerEl.hidden = true;
+      }
+      if (this.completionUi && this.completionUi.modalEl) {
+        this.completionUi.modalEl.hidden = true;
+      }
+      this.updateHudForLevel();
+      this.updateStatusText();
+    }
+
+    enterLevel1() {
+      this.level = 1;
+      this.targetAperture.setLevel(1);
+      this.restartLevel();
+      return true;
+    }
+
+    enterLevel2() {
+      if (!this.level1Completed) {
+        return false;
+      }
+      this.level = 2;
+      this.targetAperture.setLevel(2);
+      this.restartLevel();
+      return true;
     }
 
     getCanvasCoords(event) {
@@ -2544,11 +2837,14 @@
       }
 
       if (this.alignmentBannerEl) {
-        this.alignmentBannerEl.hidden = !this.targetAperture.isLocked;
+        this.alignmentBannerEl.hidden =
+          !this.targetAperture.isLocked || this.levelCompleted;
         if (this.targetAperture.isLocked && this.alignmentDetailEl) {
           const focusPct = this.collimator.getFocusPercent();
           const spreadDeg = this.collimator.getSpreadDegrees();
-          this.alignmentDetailEl.textContent = `Collimated beam (${spreadDeg}° spread · ${focusPct}% focus) coupled with Dock C Target Aperture.`;
+          const targetName =
+            this.level >= 2 ? "Dock B Sky Relay" : "Dock C Target Aperture";
+          this.alignmentDetailEl.textContent = `Collimated beam (${spreadDeg}° spread · ${focusPct}% focus) coupled with ${targetName}.`;
         }
       }
     }
@@ -2557,6 +2853,32 @@
       this.sky.update(dt);
       this.skyWhale.update(dt);
       this.cloudDock.update(dt);
+
+      if (this.levelCompleted) {
+        if (this.input.consumeRestart()) {
+          this.restartLevel();
+          return;
+        }
+        if (this.input.consumeNextLevel()) {
+          if (this.level === 1 && this.level1Completed) {
+            this.enterLevel2();
+          } else {
+            this.enterLevel1();
+          }
+          return;
+        }
+        this.cable.update(dt, this.input);
+        this.particleBeam.update(dt, this.input);
+        this.targetAperture.update(
+          dt,
+          this.particleBeam,
+          this.playerWinch.getCableOrigin()
+        );
+        this.updateStatusText();
+        return;
+      }
+
+      this.levelElapsed += dt;
       this.playerWinch.update(dt, this.input);
       const pulseFired = this.input.pulseQueued;
       this.cable.update(dt, this.input);
@@ -2570,6 +2892,16 @@
         this.particleBeam,
         this.playerWinch.getCableOrigin()
       );
+
+      if (this.targetAperture.isLocked) {
+        this.completionHoldTimer += dt;
+        if (this.completionHoldTimer >= TARGET_CONFIG.completionHoldSeconds) {
+          this.completeCurrentLevel();
+        }
+      } else {
+        this.completionHoldTimer = Math.max(0, this.completionHoldTimer - dt * 2);
+      }
+
       this.updateStatusText();
     }
 

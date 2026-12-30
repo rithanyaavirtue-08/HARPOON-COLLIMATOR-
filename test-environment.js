@@ -105,10 +105,12 @@ function testHtmlAndCssLinks() {
   assert.match(html, /id="gameCanvas"/, "HTML should contain #gameCanvas");
   assert.match(html, /href="style\.css"/, "HTML should link style.css");
   assert.match(html, /src="game\.js"/, "HTML should load game.js");
-  assert.match(html, /Phase 7/, "HTML HUD should reflect Phase 7");
-  assert.match(html, /alignmentBanner/, "HTML should include target alignment success banner");
-  assert.match(html, /Target Locked! Beam Aligned Successfully/);
-  assert.match(css, /\.alignment-banner/, "CSS should style .alignment-banner");
+  assert.match(html, /Phase 8/, "HTML HUD should reflect Phase 8");
+  assert.match(html, /completionModal/, "HTML should include level completion screen");
+  assert.match(html, /restartBtn/, "HTML should include restart option");
+  assert.match(html, /nextLevelBtn/, "HTML should include Enter Level 2 option");
+  assert.match(html, /Enter Level 2/, "HTML button should allow entering Level 2");
+  assert.match(css, /\.completion-modal/, "CSS should style .completion-modal");
   assert.match(css, /#gameCanvas/, "CSS should style #gameCanvas");
   assert.match(css, /\.controls-hint/, "CSS should style .controls-hint");
 }
@@ -536,7 +538,7 @@ function testTargetApertureAlignment() {
 
   // Narrow the collimator with KeyN while aimed at target -> should align & lock
   game.input.onKeyDown("KeyN");
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 65; i++) {
     game.update(1 / 60);
     // Keep aim locked onto target as Dock C gently bobs
     const currentTarget = game.targetAperture.getPosition();
@@ -550,6 +552,7 @@ function testTargetApertureAlignment() {
   );
   assert.equal(game.targetAperture.lastEvaluation.status, "ALIGNED");
   assert.equal(game.targetAperture.isLocked, true, "Aligned narrow beam should lock target");
+  assert.equal(game.levelCompleted, false, "Banner should show before completion modal");
   assert.equal(bannerEl.hidden, false, "Success banner should appear when locked");
   assert.match(statusEl.textContent, /TARGET ALIGNED/);
   assert.match(detailEl.textContent, /Dock C Target Aperture/);
@@ -561,6 +564,98 @@ function testTargetApertureAlignment() {
   }
   assert.equal(game.targetAperture.isLocked, false);
   assert.equal(bannerEl.hidden, true);
+
+  delete global.window;
+}
+
+function testLevelCompletionRestartAndLevel2() {
+  const ctx = createMockContext();
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext(type) {
+      assert.equal(type, "2d");
+      return ctx;
+    }
+  };
+  const statusEl = { textContent: "" };
+  const bannerEl = { hidden: true };
+  const detailEl = { textContent: "" };
+  const hudTitleEl = { textContent: "" };
+  const hudSubtitleEl = { textContent: "" };
+  const completionUi = {
+    modalEl: { hidden: true },
+    badgeEl: { textContent: "" },
+    titleEl: { textContent: "" },
+    messageEl: { textContent: "" },
+    angleEl: { textContent: "" },
+    focusEl: { textContent: "" },
+    timeEl: { textContent: "" },
+    nextLevelBtn: { textContent: "" }
+  };
+
+  global.window = { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 };
+  const game = new Game(mockCanvas, statusEl);
+  game.alignmentBannerEl = bannerEl;
+  game.alignmentDetailEl = detailEl;
+  game.hudTitleEl = hudTitleEl;
+  game.hudSubtitleEl = hudSubtitleEl;
+  game.completionUi = completionUi;
+  game.handleResize();
+
+  // Cannot enter Level 2 before completing Level 1
+  assert.equal(game.level, 1);
+  assert.equal(game.enterLevel2(), false, "Level 2 should stay locked before Level 1 success");
+  assert.equal(game.level, 1);
+
+  // Align narrow beam with Dock C target and hold past completion threshold
+  game.input.onKeyDown("KeyN");
+  for (let i = 0; i < 130; i++) {
+    const currentTarget = game.targetAperture.getPosition();
+    game.playerWinch.aimAt(currentTarget.x, currentTarget.y);
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyN");
+
+  assert.equal(game.levelCompleted, true, "Holding lock should complete Level 1");
+  assert.equal(game.level1Completed, true, "Level 1 completion flag should be set");
+  assert.equal(completionUi.modalEl.hidden, false, "Level completion screen should be visible");
+  assert.equal(completionUi.badgeEl.textContent, "LEVEL 1 COMPLETE");
+  assert.equal(completionUi.nextLevelBtn.textContent, "Enter Level 2");
+  assert.match(completionUi.focusEl.textContent, /\d+%/);
+  assert.match(completionUi.timeEl.textContent, /\d+\.\ds/);
+
+  // Test restart option resets Level 1 cleanly
+  game.restartLevel();
+  assert.equal(game.levelCompleted, false);
+  assert.equal(game.targetAperture.isLocked, false);
+  assert.equal(completionUi.modalEl.hidden, true);
+  assert.equal(bannerEl.hidden, true);
+  assert.equal(game.collimator.focus, COLLIMATOR_CONFIG.defaultFocus);
+  assert.equal(game.playerWinch.progress, 0.08);
+
+  // Test entering Level 2 via Enter shortcut after Level 1 success
+  game.input.onKeyDown("KeyN");
+  for (let i = 0; i < 130; i++) {
+    const currentTarget = game.targetAperture.getPosition();
+    game.playerWinch.aimAt(currentTarget.x, currentTarget.y);
+    game.update(1 / 60);
+  }
+  game.input.onKeyUp("KeyN");
+  assert.equal(game.levelCompleted, true);
+
+  game.input.onKeyDown("Enter", false);
+  game.update(1 / 60);
+
+  assert.equal(game.level, 2, "Enter after Level 1 completion should enter Level 2");
+  assert.equal(game.levelCompleted, false);
+  assert.equal(completionUi.modalEl.hidden, true);
+  assert.match(hudTitleEl.textContent, /Level 2/);
+  assert.equal(game.targetAperture.level, 2);
+  assert.ok(
+    Math.abs(game.targetAperture.getPosition().x - game.cloudDock.platforms[1].cx) < 1,
+    "Level 2 target should be positioned on Dock B Sky Relay"
+  );
 
   delete global.window;
 }
@@ -609,8 +704,9 @@ function run() {
   testParticleBeamAndControls();
   testCollimatorBeamAdjustment();
   testTargetApertureAlignment();
+  testLevelCompletionRestartAndLevel2();
   testFullGameRenderLoop();
-  console.log("All Phase 7 target testing suites passed (10/10 suites).");
+  console.log("All Phase 8 level completion tests passed (11/11 suites).");
 }
 
 run();

@@ -14,14 +14,19 @@
     <header class="hud" aria-label="Game status">
       <div class="hud-card">
         <span class="hud-eyebrow">HARPOON COLLIMATOR</span>
-        <h1 class="hud-title">Level 1: Basic Beam Alignment</h1>
-        <p class="hud-subtitle">Phase 7 · First Target Testing &amp; Alignment</p>
+        <h1 id="hudTitle" class="hud-title">Level 1: Basic Beam Alignment</h1>
+        <p id="hudSubtitle" class="hud-subtitle">Phase 8 · Level 1 Completion &amp; Level 2 Transition</p>
       </div>
 
       <div class="hud-right">
-        <div class="hud-status">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="canvasStatus">Align Beam to Target</span>
+        <div class="hud-actions">
+          <div class="hud-status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="canvasStatus">Align Beam to Target</span>
+          </div>
+          <button id="hudRestartBtn" class="hud-btn" type="button" title="Restart current level">
+            Restart
+          </button>
         </div>
         <div class="collimator-panel" aria-label="Collimator Focus">
           <div class="collimator-row">
@@ -40,6 +45,41 @@
       <span class="banner-badge">ALIGNMENT VERIFIED</span>
       <h2 class="banner-title">Target Locked! Beam Aligned Successfully</h2>
       <p id="alignmentDetail" class="banner-detail">Collimated particle beam coupled with Dock C Target Aperture.</p>
+    </section>
+
+    <section id="completionModal" class="completion-modal" role="dialog" aria-modal="true" aria-labelledby="completionTitle" hidden>
+      <div class="completion-card">
+        <span id="completionBadge" class="banner-badge">LEVEL 1 COMPLETE</span>
+        <h2 id="completionTitle" class="completion-title">Basic Beam Alignment Cleared!</h2>
+        <p id="completionMessage" class="completion-message">
+          Your collimated particle beam locked cleanly onto the target aperture.
+        </p>
+
+        <div class="completion-stats">
+          <div class="stat-box">
+            <span class="stat-label">BEAM ANGLE</span>
+            <strong id="statBeamAngle" class="stat-value">0°</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">COLLIMATOR</span>
+            <strong id="statFocus" class="stat-value">0%</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">CLEAR TIME</span>
+            <strong id="statTime" class="stat-value">0.0s</strong>
+          </div>
+        </div>
+
+        <div class="completion-actions">
+          <button id="restartBtn" class="btn btn-secondary" type="button">
+            Restart Level
+          </button>
+          <button id="nextLevelBtn" class="btn btn-primary" type="button">
+            Enter Level 2
+          </button>
+        </div>
+        <p class="completion-shortcut">Press <kbd>Enter</kbd> to continue or <kbd>Backspace</kbd> to restart</p>
+      </div>
     </section>
 
     <footer class="controls-hint" aria-label="Controls">
